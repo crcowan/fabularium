@@ -3,20 +3,25 @@ package com.luxlunae.fabularium.ui.workspace
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -25,10 +30,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -49,11 +57,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.luxlunae.fabularium.R
 import com.luxlunae.fabularium.TextEditorActivity
 import com.luxlunae.fabularium.storage.FabulariumStorageManager
+import com.luxlunae.fabularium.ui.components.ResponsivePostureSpec
 import com.luxlunae.glk.GLKConstants
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -160,182 +171,325 @@ fun WorkspaceScreen(
         }
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            WORKSPACE_SHORTCUTS.forEach { sc ->
-                FilterChip(
-                    selected = selectedShortcut == sc,
-                    onClick = {
-                        selectedShortcut = sc
-                        workspaceScope.launch {
-                            val resolved = withContext(Dispatchers.IO) {
-                                runCatching { FabulariumStorageManager.resolveDir(context, sc.subdir) }.getOrNull()
-                            }
-                            if (resolved != null && selectedShortcut == sc) {
-                                currentDir = resolved
-                            }
-                        }
-                    },
-                    label = { Text(sc.label) }
-                )
+    val canGoUp = currentDir.canonicalPath != rootDir.canonicalPath && currentDir.parentFile != null
+    BackHandler(enabled = canGoUp) {
+        currentDir.parentFile?.let { parent ->
+            if (parent.canonicalPath.startsWith(rootDir.canonicalPath)) {
+                currentDir = parent
             }
         }
+    }
 
-        Row(
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        val postureSpec = ResponsivePostureSpec.classify(maxWidth, maxHeight)
+        val collapseRowActions = postureSpec.collapseWorkspaceRowActions
+        var toolbarOverflowExpanded by remember { mutableStateOf(false) }
+
+        Column(
             modifier = Modifier
+                .fillMaxHeight()
+                .widthIn(max = postureSpec.maxReadablePanelWidthDp)
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
         ) {
-            val canGoUp = currentDir.canonicalPath != rootDir.canonicalPath && currentDir.parentFile != null
-            if (canGoUp) {
-                IconButton(
-                    onClick = {
-                        currentDir.parentFile?.let { parent ->
-                            if (parent.canonicalPath.startsWith(rootDir.canonicalPath)) {
-                                currentDir = parent
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = if (postureSpec.isCompactHeight) 4.dp else 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                WORKSPACE_SHORTCUTS.forEach { sc ->
+                    FilterChip(
+                        selected = selectedShortcut == sc,
+                        onClick = {
+                            selectedShortcut = sc
+                            workspaceScope.launch {
+                                val resolved = withContext(Dispatchers.IO) {
+                                    runCatching { FabulariumStorageManager.resolveDir(context, sc.subdir) }.getOrNull()
+                                }
+                                if (resolved != null && selectedShortcut == sc) {
+                                    currentDir = resolved
+                                }
                             }
-                        }
-                    }
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Up folder")
+                        },
+                        label = { Text(sc.label) }
+                    )
                 }
             }
-            Text(
-                text = currentDir.absolutePath.removePrefix(rootDir.parentFile?.absolutePath ?: ""),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            TextButton(onClick = { newFilePrompt = true }) {
-                Text("+ File")
-            }
-            TextButton(onClick = { newFolderPrompt = true }) {
-                Text("+ Folder")
-            }
-            IconButton(onClick = { reloadTrigger++ }) {
-                Icon(Icons.Default.Refresh, contentDescription = "Reload folder")
-            }
-        }
 
-        HorizontalDivider()
-
-        if (children.isEmpty()) {
-            Column(
+            Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Empty folder", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Files stored here are directly readable by C/POSIX and Java interpreters.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        } else {
-            LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(
-                    items = children,
-                    key = { it.file.absolutePath },
-                    contentType = { if (it.isDirectory) "dir" else "file" }
-                ) { entry ->
-                    val item = entry.file
-                    val ext = entry.ext
-                    val isEditable = entry.isEditable
-                    val isZip = entry.isZip
-                    ListItem(
-                        headlineContent = {
-                            Text(
-                                text = if (item.isDirectory) "${item.name}/" else item.name,
-                                fontWeight = if (item.isDirectory) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        supportingContent = {
-                            Text(entry.subtitle)
-                        },
-                        trailingContent = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (item.isFile) {
-                                    if (isZip) {
-                                        TextButton(
-                                            onClick = {
-                                                scope.launch {
-                                                    runCatching {
-                                                        withContext(Dispatchers.IO) {
-                                                            FileInputStream(item).use { input ->
-                                                                FabulariumStorageManager.extractZipSafely(input, currentDir)
-                                                            }
-                                                        }
-                                                    }.onSuccess { extracted ->
-                                                        reloadTrigger++
-                                                        onShowMessage("Unzipped ${extracted.size} file(s)")
-                                                    }.onFailure { err ->
-                                                        onShowMessage("Unzip failed: ${err.message}")
-                                                    }
-                                                }
-                                            }
-                                        ) { Text("Unzip") }
-                                    } else if (FabulariumStorageManager.isKnownStoryExtension(ext)) {
-                                        IconButton(onClick = { onAddFileToLibrary(item) }) {
-                                            Icon(Icons.Default.Add, contentDescription = "Add to library")
-                                        }
-                                    }
-                                    if (isEditable) {
-                                        IconButton(
-                                            onClick = {
-                                                val intent = Intent(context, TextEditorActivity::class.java).apply {
-                                                    putExtra(TextEditorActivity.TEXTFILE, item.absolutePath)
-                                                }
-                                                context.startActivity(intent)
-                                            }
-                                        ) {
-                                            Icon(Icons.Default.Edit, contentDescription = "Edit ${item.name}")
-                                        }
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            pendingExportFile = item
-                                            exportFileLauncher.launch(item.name)
-                                        }
-                                    ) {
-                                        Icon(Icons.Default.Share, contentDescription = "Export ${item.name}")
-                                    }
-                                }
-                                IconButton(onClick = { confirmDeleteFile = item }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete ${item.name}")
+                if (canGoUp) {
+                    IconButton(
+                        onClick = {
+                            currentDir.parentFile?.let { parent ->
+                                if (parent.canonicalPath.startsWith(rootDir.canonicalPath)) {
+                                    currentDir = parent
                                 }
                             }
                         },
-                        modifier = Modifier.clickable {
-                            if (item.isDirectory) {
-                                currentDir = item
-                            } else if (isEditable) {
-                                val intent = Intent(context, TextEditorActivity::class.java).apply {
-                                    putExtra(TextEditorActivity.TEXTFILE, item.absolutePath)
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.workspace_up_folder)
+                        )
+                    }
+                }
+                Text(
+                    text = currentDir.absolutePath.removePrefix(rootDir.parentFile?.absolutePath ?: ""),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (collapseRowActions) {
+                    IconButton(onClick = { reloadTrigger++ }, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.workspace_reload))
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { toolbarOverflowExpanded = true },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.workspace_more_actions))
+                        }
+                        DropdownMenu(
+                            expanded = toolbarOverflowExpanded,
+                            onDismissRequest = { toolbarOverflowExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.menu_new_file)) },
+                                onClick = {
+                                    toolbarOverflowExpanded = false
+                                    newFilePrompt = true
                                 }
-                                context.startActivity(intent)
-                            } else if (FabulariumStorageManager.isKnownStoryExtension(ext)) {
-                                onAddFileToLibrary(item)
-                            } else {
-                                Toast.makeText(context, "Tap Export or use Library import for binary files.", Toast.LENGTH_SHORT).show()
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.menu_new_folder)) },
+                                onClick = {
+                                    toolbarOverflowExpanded = false
+                                    newFolderPrompt = true
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    TextButton(onClick = { newFilePrompt = true }) {
+                        Text(stringResource(R.string.workspace_new_file))
+                    }
+                    TextButton(onClick = { newFolderPrompt = true }) {
+                        Text(stringResource(R.string.workspace_new_folder))
+                    }
+                    IconButton(onClick = { reloadTrigger++ }, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.workspace_reload))
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            if (children.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(stringResource(R.string.workspace_empty_title), style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(R.string.workspace_empty_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    items(
+                        items = children,
+                        key = { it.file.absolutePath },
+                        contentType = { if (it.isDirectory) "dir" else "file" }
+                    ) { entry ->
+                        val item = entry.file
+                        val ext = entry.ext
+                        val isEditable = entry.isEditable
+                        val isZip = entry.isZip
+                        val isKnownStory = item.isFile && FabulariumStorageManager.isKnownStoryExtension(ext)
+                        val triggerUnzip: () -> Unit = {
+                            scope.launch {
+                                runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        FileInputStream(item).use { input ->
+                                            FabulariumStorageManager.extractZipSafely(input, currentDir)
+                                        }
+                                    }
+                                }.onSuccess { extracted ->
+                                    reloadTrigger++
+                                    onShowMessage("Unzipped ${extracted.size} file(s)")
+                                }.onFailure { err ->
+                                    onShowMessage("Unzip failed: ${err.message}")
+                                }
                             }
                         }
-                    )
-                    HorizontalDivider()
+                        val triggerEdit: () -> Unit = {
+                            val intent = Intent(context, TextEditorActivity::class.java).apply {
+                                putExtra(TextEditorActivity.TEXTFILE, item.absolutePath)
+                            }
+                            context.startActivity(intent)
+                        }
+                        val triggerExport: () -> Unit = {
+                            pendingExportFile = item
+                            exportFileLauncher.launch(item.name)
+                        }
+
+                        ListItem(
+                            headlineContent = {
+                                Text(
+                                    text = if (item.isDirectory) "${item.name}/" else item.name,
+                                    fontWeight = if (item.isDirectory) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            supportingContent = {
+                                Text(entry.subtitle)
+                            },
+                            trailingContent = {
+                                if (collapseRowActions) {
+                                    var rowMenuExpanded by remember(item.absolutePath) { mutableStateOf(false) }
+                                    Box {
+                                        IconButton(
+                                            onClick = { rowMenuExpanded = true },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.MoreVert,
+                                                contentDescription = "${item.name} actions"
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = rowMenuExpanded,
+                                            onDismissRequest = { rowMenuExpanded = false }
+                                        ) {
+                                            if (item.isFile) {
+                                                if (isZip) {
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.workspace_unzip)) },
+                                                        onClick = {
+                                                            rowMenuExpanded = false
+                                                            triggerUnzip()
+                                                        }
+                                                    )
+                                                } else if (isKnownStory) {
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(R.string.workspace_add_to_library)) },
+                                                        onClick = {
+                                                            rowMenuExpanded = false
+                                                            onAddFileToLibrary(item)
+                                                        }
+                                                    )
+                                                }
+                                                if (isEditable) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Edit") },
+                                                        onClick = {
+                                                            rowMenuExpanded = false
+                                                            triggerEdit()
+                                                        }
+                                                    )
+                                                }
+                                                DropdownMenuItem(
+                                                    text = { Text(stringResource(R.string.exportGlkFile)) },
+                                                    onClick = {
+                                                        rowMenuExpanded = false
+                                                        triggerExport()
+                                                    }
+                                                )
+                                            }
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        stringResource(R.string.menu_delete),
+                                                        color = MaterialTheme.colorScheme.error
+                                                    )
+                                                },
+                                                onClick = {
+                                                    rowMenuExpanded = false
+                                                    confirmDeleteFile = item
+                                                }
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (item.isFile) {
+                                            if (isZip) {
+                                                TextButton(onClick = triggerUnzip) {
+                                                    Text(stringResource(R.string.workspace_unzip))
+                                                }
+                                            } else if (isKnownStory) {
+                                                IconButton(
+                                                    onClick = { onAddFileToLibrary(item) },
+                                                    modifier = Modifier.size(48.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.Add,
+                                                        contentDescription = stringResource(R.string.workspace_add_to_library)
+                                                    )
+                                                }
+                                            }
+                                            if (isEditable) {
+                                                IconButton(
+                                                    onClick = triggerEdit,
+                                                    modifier = Modifier.size(48.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Edit, contentDescription = "Edit ${item.name}")
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = triggerExport,
+                                                modifier = Modifier.size(48.dp)
+                                            ) {
+                                                Icon(Icons.Default.Share, contentDescription = "Export ${item.name}")
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = { confirmDeleteFile = item },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete ${item.name}")
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.clickable {
+                                if (item.isDirectory) {
+                                    currentDir = item
+                                } else if (isEditable) {
+                                    triggerEdit()
+                                } else if (isKnownStory) {
+                                    onAddFileToLibrary(item)
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        "Tap Export or use Library import for binary files.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        )
+                        HorizontalDivider()
+                    }
                 }
             }
         }

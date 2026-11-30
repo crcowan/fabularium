@@ -6,7 +6,9 @@ import com.luxlunae.fabularium.FabLogger
 import com.luxlunae.fabularium.storage.FabulariumStorageManager
 import com.luxlunae.fabularium.storage.StagedSaveFile
 import com.luxlunae.glk.GLKConstants
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -18,6 +20,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -67,6 +70,8 @@ data class GameLibraryUiState(
     val isLoading: Boolean = false,
     val isImporting: Boolean = false,
     val isFetchingCovers: Boolean = false,
+    val fetchCompletedCount: Int = 0,
+    val fetchTotalCount: Int = 0,
     val downloadingResourceUrl: String? = null,
     val searchQuery: String = "",
     val sortField: LibrarySortField = LibrarySortField.TITLE,
@@ -114,6 +119,8 @@ class GameLibraryRepository(context: Context) {
     private val appContext = context.applicationContext
     private val dbHelper = IFictionDbHelper(appContext)
     private val coverFetchMutex = Mutex()
+    @Volatile
+    private var activeFetchJob: Job? = null
     private val _state = MutableStateFlow(GameLibraryUiState(isLoading = true))
     val state: StateFlow<GameLibraryUiState> = _state.asStateFlow()
 
@@ -278,6 +285,18 @@ class GameLibraryRepository(context: Context) {
         _state.update { it.copy(items = loaded, isLoading = false, statusMessage = msg) }
     }
 
+    fun cancelMetadataFetch() {
+        activeFetchJob?.cancel()
+        _state.update {
+            it.copy(
+                isFetchingCovers = false,
+                fetchCompletedCount = 0,
+                fetchTotalCount = 0,
+                statusMessage = "IFDB metadata fetch canceled"
+            )
+        }
+    }
+
     suspend fun fetchMissingMetadataAndCovers(serverUrl: String, forceAllMissing: Boolean = false) {
         if (serverUrl.isBlank()) return
         if (!coverFetchMutex.tryLock()) return
@@ -294,11 +313,19 @@ class GameLibraryRepository(context: Context) {
                 return
             }
 
-            _state.update { it.copy(isFetchingCovers = true) }
+            _state.update {
+                it.copy(
+                    isFetchingCovers = true,
+                    fetchCompletedCount = 0,
+                    fetchTotalCount = candidates.size
+                )
+            }
             val updatedCovers = AtomicInteger(0)
+            val completedCount = AtomicInteger(0)
             val semaphore = Semaphore(3)
 
             coroutineScope {
+                activeFetchJob = coroutineContext[Job]
                 candidates.map { item ->
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
@@ -306,13 +333,18 @@ class GameLibraryRepository(context: Context) {
                             if (outcome.xmlFetched) {
                                 markIfdbChecked(item.ifid)
                             }
+                            val doneNow = completedCount.incrementAndGet()
                             if (outcome.savedCover || outcome.updated) {
                                 val count = updatedCovers.incrementAndGet()
                                 if (count % 3 == 0) {
                                     val refreshed = readLibraryItemsFromDisk()
-                                    _state.update { it.copy(items = refreshed) }
+                                    _state.update {
+                                        it.copy(items = refreshed, fetchCompletedCount = doneNow)
+                                    }
+                                    return@withPermit
                                 }
                             }
+                            _state.update { it.copy(fetchCompletedCount = doneNow) }
                         }
                     }
                 }.awaitAll()
@@ -329,10 +361,27 @@ class GameLibraryRepository(context: Context) {
                 it.copy(
                     items = finalItems,
                     isFetchingCovers = false,
+                    fetchCompletedCount = 0,
+                    fetchTotalCount = 0,
                     statusMessage = statusMsg ?: it.statusMessage
                 )
             }
+        } catch (ce: CancellationException) {
+            val partialItems = runCatching { readLibraryItemsFromDisk() }.getOrNull()
+            _state.update {
+                it.copy(
+                    items = partialItems ?: it.items,
+                    isFetchingCovers = false,
+                    fetchCompletedCount = 0,
+                    fetchTotalCount = 0
+                )
+            }
+            throw ce
         } finally {
+            activeFetchJob = null
+            _state.update {
+                it.copy(isFetchingCovers = false, fetchCompletedCount = 0, fetchTotalCount = 0)
+            }
             coverFetchMutex.unlock()
         }
     }

@@ -22,9 +22,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -32,12 +35,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,6 +50,7 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -75,6 +79,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -83,7 +90,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.fromHtml
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.luxlunae.fabularium.R
 import com.luxlunae.fabularium.play.GameLibraryItem
 import com.luxlunae.fabularium.play.GameLibraryUiState
 import com.luxlunae.fabularium.play.IfdbResourceLink
@@ -91,6 +100,7 @@ import com.luxlunae.fabularium.play.LibrarySortField
 import com.luxlunae.fabularium.storage.StagedSaveFile
 import com.luxlunae.fabularium.ui.components.GameDocsAndResourcesSection
 import com.luxlunae.fabularium.ui.components.InAppDocViewerDialog
+import com.luxlunae.fabularium.ui.components.ResponsivePostureSpec
 import com.luxlunae.fabularium.ui.components.openLocalDocument
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -110,6 +120,7 @@ fun GameLibraryScreen(
     onImportFolderClick: () -> Unit,
     onRefreshClick: () -> Unit,
     onFetchMissingCovers: () -> Unit,
+    onCancelFetchMetadata: () -> Unit = {},
     onSelectGame: (GameLibraryItem) -> Unit,
     onPlayGame: (GameLibraryItem) -> Unit,
     onFetchMetadata: (GameLibraryItem) -> Unit,
@@ -124,31 +135,38 @@ fun GameLibraryScreen(
     val scope = rememberCoroutineScope()
     val visibleGames = uiState.visibleItems
     var sortMenuExpanded by remember { mutableStateOf(false) }
+    var actionsMenuExpanded by remember { mutableStateOf(false) }
     var showPhoneDetailSheet by remember { mutableStateOf(false) }
     var confirmRemoveItem by remember { mutableStateOf<GameLibraryItem?>(null) }
     var previewDocFile by remember { mutableStateOf<File?>(null) }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val isTwoPane = maxWidth >= 720.dp
+        val postureSpec = ResponsivePostureSpec.classify(maxWidth, maxHeight)
+        val isTwoPane = postureSpec.useTwoPaneLibrary
+        val isCompactWidth = postureSpec.isCompactWidth
+        val isCompactHeight = postureSpec.isCompactHeight
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top search and action bar
+            // Top search, sort, and action bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(
+                        horizontal = if (isCompactWidth) 12.dp else 16.dp,
+                        vertical = if (isCompactHeight) 6.dp else 10.dp
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(if (isCompactWidth) 6.dp else 8.dp)
             ) {
                 OutlinedTextField(
                     value = uiState.searchQuery,
                     onValueChange = onSearchQueryChange,
-                    placeholder = { Text("Search stories, authors, formats…") },
+                    placeholder = { Text(stringResource(R.string.library_search_hint), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     trailingIcon = {
                         if (uiState.searchQuery.isNotEmpty()) {
                             IconButton(onClick = { onSearchQueryChange("") }) {
-                                Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                                Icon(Icons.Default.Clear, contentDescription = stringResource(R.string.library_clear_search))
                             }
                         }
                     },
@@ -158,7 +176,10 @@ fun GameLibraryScreen(
                 )
 
                 Box {
-                    OutlinedButton(onClick = { sortMenuExpanded = true }) {
+                    OutlinedButton(
+                        onClick = { sortMenuExpanded = true },
+                        contentPadding = PaddingValues(horizontal = if (isCompactWidth) 10.dp else 14.dp, vertical = 8.dp)
+                    ) {
                         Text(
                             text = "${uiState.sortField.displayLabel} ${if (uiState.sortAscending) "↑" else "↓"}",
                             maxLines = 1
@@ -177,37 +198,154 @@ fun GameLibraryScreen(
                                     Text("${field.displayLabel}$arrow")
                                 },
                                 onClick = {
-                                    val asc = if (uiState.sortField == field) !uiState.sortAscending else true
+                                    val asc = if (uiState.sortField == field) {
+                                        !uiState.sortAscending
+                                    } else {
+                                        field != LibrarySortField.RATING
+                                    }
                                     onSelectSort(field, asc)
                                     sortMenuExpanded = false
                                 }
                             )
                         }
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text("Fetch covers & info (IFDB)") },
-                            onClick = {
-                                sortMenuExpanded = false
-                                onFetchMissingCovers()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Import story folder (SAF)") },
-                            onClick = {
-                                sortMenuExpanded = false
-                                onImportFolderClick()
-                            }
-                        )
                     }
                 }
 
-                IconButton(onClick = onRefreshClick, enabled = !uiState.isLoading) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Rescan stories")
+                if (!isCompactWidth) {
+                    IconButton(
+                        onClick = onRefreshClick,
+                        enabled = !uiState.isLoading,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.library_rescan))
+                    }
+                }
+
+                Box {
+                    IconButton(
+                        onClick = { actionsMenuExpanded = true },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.library_more_actions))
+                    }
+                    DropdownMenu(
+                        expanded = actionsMenuExpanded,
+                        onDismissRequest = { actionsMenuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.library_import_stories)) },
+                            onClick = {
+                                actionsMenuExpanded = false
+                                onImportStoriesClick()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.library_import_folder)) },
+                            onClick = {
+                                actionsMenuExpanded = false
+                                onImportFolderClick()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.library_fetch_covers)) },
+                            onClick = {
+                                actionsMenuExpanded = false
+                                onFetchMissingCovers()
+                            }
+                        )
+                        if (isCompactWidth) {
+                            DropdownMenuItem(
+                                enabled = !uiState.isLoading,
+                                text = { Text(stringResource(R.string.library_rescan)) },
+                                onClick = {
+                                    actionsMenuExpanded = false
+                                    onRefreshClick()
+                                }
+                            )
+                        }
+                    }
                 }
             }
 
-            if (uiState.isLoading || uiState.isImporting || uiState.isFetchingCovers) {
+            if (uiState.isFetchingCovers) {
+                Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            val label = if (uiState.fetchTotalCount > 0) {
+                                stringResource(
+                                    R.string.library_fetching_progress,
+                                    uiState.fetchCompletedCount,
+                                    uiState.fetchTotalCount
+                                )
+                            } else {
+                                stringResource(R.string.library_fetch_covers)
+                            }
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = onCancelFetchMetadata) {
+                                Text(stringResource(R.string.dialog_cancel))
+                            }
+                        }
+                        if (uiState.fetchTotalCount > 0) {
+                            val progress = (uiState.fetchCompletedCount.toFloat() / uiState.fetchTotalCount.toFloat())
+                                .coerceIn(0f, 1f)
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+            } else if (uiState.isLoading || uiState.isImporting) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
+            val gridWithFab: @Composable (Modifier, (GameLibraryItem) -> Unit) -> Unit = { paneMod, onTapGame ->
+                Box(modifier = paneMod) {
+                    LibraryGridPane(
+                        games = visibleGames,
+                        isLoading = uiState.isLoading,
+                        selectedIfid = uiState.selectedGame?.ifid,
+                        gridMinCardWidth = postureSpec.libraryGridMinSizeDp,
+                        useCompactHorizontalList = postureSpec.useCompactLibraryList,
+                        onImportClick = onImportStoriesClick,
+                        onCardClick = onTapGame,
+                        onPlayClick = onPlayGame,
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    if (isCompactHeight) {
+                        FloatingActionButton(
+                            onClick = onImportStoriesClick,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(12.dp)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = stringResource(R.string.library_import_story))
+                        }
+                    } else {
+                        ExtendedFloatingActionButton(
+                            onClick = onImportStoriesClick,
+                            icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                            text = { Text(stringResource(R.string.library_import_story)) },
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(16.dp)
+                        )
+                    }
+                }
             }
 
             if (isTwoPane) {
@@ -218,17 +356,11 @@ fun GameLibraryScreen(
                         .padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    LibraryGridPane(
-                        games = visibleGames,
-                        isLoading = uiState.isLoading,
-                        selectedIfid = uiState.selectedGame?.ifid,
-                        onImportClick = onImportStoriesClick,
-                        onCardClick = { item -> onSelectGame(item) },
-                        onPlayClick = onPlayGame,
-                        modifier = Modifier
+                    gridWithFab(
+                        Modifier
                             .weight(0.56f)
                             .fillMaxHeight()
-                    )
+                    ) { item -> onSelectGame(item) }
 
                     ElevatedCard(
                         modifier = Modifier
@@ -261,7 +393,7 @@ fun GameLibraryScreen(
                         } else {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 Text(
-                                    text = "Select a story to inspect metadata and manage saves.",
+                                    text = stringResource(R.string.library_select_story_prompt),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(24.dp)
@@ -271,32 +403,17 @@ fun GameLibraryScreen(
                     }
                 }
             } else {
-                LibraryGridPane(
-                    games = visibleGames,
-                    isLoading = uiState.isLoading,
-                    selectedIfid = uiState.selectedGame?.ifid,
-                    onImportClick = onImportStoriesClick,
-                    onCardClick = { item ->
-                        onSelectGame(item)
-                        showPhoneDetailSheet = true
-                    },
-                    onPlayClick = onPlayGame,
-                    modifier = Modifier
+                gridWithFab(
+                    Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                )
+                        .padding(horizontal = if (isCompactWidth) 12.dp else 16.dp)
+                ) { item ->
+                    onSelectGame(item)
+                    showPhoneDetailSheet = true
+                }
             }
         }
-
-        ExtendedFloatingActionButton(
-            onClick = onImportStoriesClick,
-            icon = { Icon(Icons.Default.Add, contentDescription = null) },
-            text = { Text("Import story") },
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp)
-        )
 
         if (!isTwoPane && showPhoneDetailSheet) {
             val selected = uiState.selectedGame
@@ -379,6 +496,8 @@ private fun LibraryGridPane(
     games: List<GameLibraryItem>,
     isLoading: Boolean,
     selectedIfid: String?,
+    gridMinCardWidth: Dp,
+    useCompactHorizontalList: Boolean,
     onImportClick: () -> Unit,
     onCardClick: (GameLibraryItem) -> Unit,
     onPlayClick: (GameLibraryItem) -> Unit,
@@ -389,30 +508,51 @@ private fun LibraryGridPane(
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.padding(24.dp)
+                modifier = Modifier
+                    .widthIn(max = 520.dp)
+                    .padding(24.dp)
             ) {
                 Text(
-                    text = "Your library is empty",
+                    text = stringResource(R.string.library_empty_title),
                     style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.semantics { heading() }
                 )
                 Text(
-                    text = "Import `.z5`, `.z8`, `.ulx`, `.gblorb`, `.t3`, `.taf`, or `.zip` interactive fiction archives safely using Android's file picker.",
+                    text = stringResource(R.string.library_empty_subtitle),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Button(onClick = onImportClick) {
                     Icon(Icons.Default.Add, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Import Story Files")
+                    Text(stringResource(R.string.library_import_stories))
                 }
             }
         }
         return
     }
 
+    if (useCompactHorizontalList) {
+        LazyColumn(
+            modifier = modifier,
+            contentPadding = PaddingValues(top = 4.dp, bottom = 84.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(games, key = { it.ifid }, contentType = { "compact_story_row" }) { game ->
+                CompactLandscapeStoryCard(
+                    game = game,
+                    selected = game.ifid == selectedIfid,
+                    onClick = { onCardClick(game) },
+                    onPlay = { onPlayClick(game) }
+                )
+            }
+        }
+        return
+    }
+
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 164.dp),
+        columns = GridCells.Adaptive(minSize = gridMinCardWidth),
         modifier = modifier,
         contentPadding = PaddingValues(top = 4.dp, bottom = 88.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -427,6 +567,98 @@ private fun LibraryGridPane(
                 onPlay = { onPlayClick(game) }
             )
         }
+    }
+}
+
+@Composable
+private fun CompactLandscapeStoryCard(
+    game: GameLibraryItem,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onPlay: () -> Unit
+) {
+    val containerColor = if (selected) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    ElevatedCard(
+        colors = CardDefaults.elevatedCardColors(containerColor = containerColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            StoryCoverArt(
+                coverPath = game.coverPath,
+                coverLastModified = game.coverLastModified,
+                title = game.title,
+                format = game.format,
+                modifier = Modifier
+                    .width(52.dp)
+                    .height(68.dp)
+                    .clip(RoundedCornerShape(8.dp))
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = game.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = game.author,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(4.dp))
+                StaticMetadataBadge(text = game.format.uppercase(Locale.ROOT), highlight = true)
+            }
+            IconButton(onClick = onPlay, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = stringResource(R.string.library_play_action_cd, game.title),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StaticMetadataBadge(
+    text: String,
+    highlight: Boolean = false
+) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = if (highlight) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        }
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (highlight) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        )
     }
 }
 
@@ -493,10 +725,10 @@ private fun StoryCard(
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
-                IconButton(onClick = onPlay, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = onPlay, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
-                        contentDescription = "Play ${game.title}",
+                        contentDescription = stringResource(R.string.library_play_action_cd, game.title),
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
@@ -548,7 +780,8 @@ private fun GameDetailContent(
                 Text(
                     text = game.title,
                     style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.semantics { heading() }
                 )
                 Text(
                     text = game.author,
@@ -572,10 +805,10 @@ private fun GameDetailContent(
             Button(onClick = onPlay, modifier = Modifier.weight(1f)) {
                 Icon(Icons.Default.PlayArrow, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
-                Text("Play Story")
+                Text(stringResource(R.string.library_play_story))
             }
             FilledTonalButton(onClick = onFetchMetadata) {
-                Text("IFDB Info")
+                Text(stringResource(R.string.library_ifdb_info))
             }
         }
 
@@ -583,18 +816,17 @@ private fun GameDetailContent(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            AssistChip(onClick = {}, label = { Text(game.format.uppercase(Locale.ROOT)) })
-            AssistChip(onClick = {}, label = { Text("IFID: ${game.ifid}") })
+            StaticMetadataBadge(text = game.format.uppercase(Locale.ROOT), highlight = true)
+            StaticMetadataBadge(text = "IFID: ${game.ifid}")
             if (game.genre.isNotBlank()) {
-                AssistChip(onClick = {}, label = { Text(game.genre) })
+                StaticMetadataBadge(text = game.genre)
             }
             if (game.firstPublished.isNotBlank()) {
-                AssistChip(onClick = {}, label = { Text(game.firstPublished) })
+                StaticMetadataBadge(text = game.firstPublished)
             }
             if (game.starRating > 0f) {
-                AssistChip(
-                    onClick = {},
-                    label = { Text(String.format(Locale.US, "★ %.1f (%d)", game.starRating, game.ratingCount)) }
+                StaticMetadataBadge(
+                    text = String.format(Locale.US, "★ %.1f (%d)", game.starRating, game.ratingCount)
                 )
             }
         }
@@ -649,20 +881,21 @@ private fun GameDetailContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Saves & Transcripts (${game.stagedSaves.size})",
+                text = stringResource(R.string.library_saves_heading, game.stagedSaves.size),
                 style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.semantics { heading() }
             )
             TextButton(onClick = onImportSave) {
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Import Save (SAF)")
+                Text(stringResource(R.string.library_import_save_saf))
             }
         }
 
         if (game.stagedSaves.isEmpty()) {
             Text(
-                text = "No saves or transcripts yet for this story.",
+                text = stringResource(R.string.library_no_saves),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

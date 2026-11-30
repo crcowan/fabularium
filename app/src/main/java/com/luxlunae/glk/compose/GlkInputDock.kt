@@ -6,8 +6,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -59,13 +62,16 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import com.luxlunae.fabularium.R
 import com.luxlunae.fabularium.prefs.QuickCommandChip
 import com.luxlunae.glk.GLKConstants
 import com.luxlunae.glk.repository.GlkInputRequest
@@ -141,6 +147,8 @@ fun GlkInputDock(
     onCycleHistoryNext: () -> Unit,
     onCustomizeChipsClick: () -> Unit,
     onReturnToLibrary: () -> Unit,
+    isCompactWidth: Boolean = false,
+    isCompactHeight: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var lastLineRequest by remember { mutableStateOf<GlkInputRequest.Line?>(null) }
@@ -197,7 +205,9 @@ fun GlkInputDock(
                     onSubmitLine = onSubmitLine,
                     onCycleHistoryPrevious = onCycleHistoryPrevious,
                     onCycleHistoryNext = onCycleHistoryNext,
-                    onCustomizeChipsClick = onCustomizeChipsClick
+                    onCustomizeChipsClick = onCustomizeChipsClick,
+                    isCompactWidth = isCompactWidth,
+                    isCompactHeight = isCompactHeight
                 )
             }
             activeInput is GlkInputRequest.Char -> {
@@ -229,10 +239,19 @@ private fun LineInputDockContent(
     onSubmitLine: (String, Int) -> Unit,
     onCycleHistoryPrevious: () -> Unit,
     onCycleHistoryNext: () -> Unit,
-    onCustomizeChipsClick: () -> Unit
+    onCustomizeChipsClick: () -> Unit,
+    isCompactWidth: Boolean,
+    isCompactHeight: Boolean
 ) {
     val draft by draftState
     var showHistoryMenu by remember { mutableStateOf(false) }
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    // In compact Phone Landscape while the IME is open, auto-collapse quick chips into a toggle pill
+    // so story output remains legible above the keyboard.
+    var userExpandedChipsInCompactIme by remember(imeVisible, isCompactHeight) {
+        mutableStateOf(false)
+    }
+    val showChipRow = !(isCompactHeight && imeVisible) || userExpandedChipsInCompactIme
     val focusRequester = remember { FocusRequester() }
 
     LaunchedEffect(isLineReady, request.windowId, request.eventGeneration, shouldKeepFocus) {
@@ -259,101 +278,128 @@ private fun LineInputDockContent(
         } else {
             HorizontalDivider()
         }
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (showHistoryControls && commandHistory.isNotEmpty()) {
-                item(key = "_history_menu") {
-                    Box {
+        if (showChipRow) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(
+                    horizontal = 10.dp,
+                    vertical = if (isCompactHeight) 2.dp else 6.dp
+                ),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isCompactHeight && imeVisible) {
+                    item(key = "_collapse_chips") {
                         SuggestionChip(
-                            onClick = { showHistoryMenu = true },
-                            label = { Text("History (${commandHistory.size})") }
+                            onClick = { userExpandedChipsInCompactIme = false },
+                            label = { Text(stringResource(R.string.dock_hide_chips)) }
                         )
-                        DropdownMenu(
-                            expanded = showHistoryMenu,
-                            onDismissRequest = { showHistoryMenu = false }
-                        ) {
-                            commandHistory.take(15).forEach { cmd ->
-                                DropdownMenuItem(
-                                    text = { Text(cmd) },
-                                    onClick = {
-                                        showHistoryMenu = false
-                                        onUserActivated()
-                                        runCatching { focusRequester.requestFocus() }
-                                        onDraftChange(
-                                            TextFieldValue(
-                                                text = cmd,
-                                                selection = TextRange(cmd.length)
+                    }
+                }
+                if (showHistoryControls && commandHistory.isNotEmpty()) {
+                    item(key = "_history_menu") {
+                        Box {
+                            SuggestionChip(
+                                onClick = { showHistoryMenu = true },
+                                label = { Text(stringResource(R.string.dock_history_chip, commandHistory.size)) }
+                            )
+                            DropdownMenu(
+                                expanded = showHistoryMenu,
+                                onDismissRequest = { showHistoryMenu = false }
+                            ) {
+                                commandHistory.take(15).forEach { cmd ->
+                                    DropdownMenuItem(
+                                        text = { Text(cmd) },
+                                        onClick = {
+                                            showHistoryMenu = false
+                                            onUserActivated()
+                                            runCatching { focusRequester.requestFocus() }
+                                            onDraftChange(
+                                                TextFieldValue(
+                                                    text = cmd,
+                                                    selection = TextRange(cmd.length)
+                                                )
                                             )
-                                        )
-                                    }
-                                )
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            items(quickChips, key = { it.id }) { chip ->
-                AssistChip(
-                    onClick = {
-                        if (chip.autoSubmit) {
-                            submitAndRetainFocus(chip.command, 0)
-                        } else {
-                            onUserActivated()
-                            runCatching { focusRequester.requestFocus() }
-                            val updated = if (draft.text.isEmpty() || draft.text.endsWith(" ")) {
-                                draft.text + chip.command
+                items(quickChips, key = { it.id }) { chip ->
+                    AssistChip(
+                        onClick = {
+                            if (chip.autoSubmit) {
+                                submitAndRetainFocus(chip.command, 0)
                             } else {
-                                draft.text + " " + chip.command
-                            }
-                            onDraftChange(
-                                TextFieldValue(
-                                    text = updated,
-                                    selection = TextRange(updated.length)
+                                onUserActivated()
+                                runCatching { focusRequester.requestFocus() }
+                                val updated = if (draft.text.isEmpty() || draft.text.endsWith(" ")) {
+                                    draft.text + chip.command
+                                } else {
+                                    draft.text + " " + chip.command
+                                }
+                                onDraftChange(
+                                    TextFieldValue(
+                                        text = updated,
+                                        selection = TextRange(updated.length)
+                                    )
                                 )
-                            )
-                        }
-                    },
-                    label = { Text(chip.label) }
-                )
-            }
+                            }
+                        },
+                        label = { Text(chip.label) }
+                    )
+                }
 
-            item(key = "_customize_chips") {
-                AssistChip(
-                    onClick = onCustomizeChipsClick,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = "Customize chips",
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    label = { Text("Chips") }
-                )
+                item(key = "_customize_chips") {
+                    AssistChip(
+                        onClick = onCustomizeChipsClick,
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = stringResource(R.string.player_customize_chips),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = { Text("Chips") }
+                    )
+                }
             }
         }
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                .padding(
+                    start = 10.dp,
+                    end = 10.dp,
+                    top = if (showChipRow) 0.dp else 4.dp,
+                    bottom = if (isCompactHeight) 6.dp else 10.dp
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (showHistoryControls && commandHistory.isNotEmpty()) {
+            if (!showChipRow) {
+                SuggestionChip(
+                    onClick = { userExpandedChipsInCompactIme = true },
+                    label = { Text(stringResource(R.string.dock_show_chips)) }
+                )
+            }
+            if (!isCompactWidth && showHistoryControls && commandHistory.isNotEmpty()) {
                 IconButton(
                     onClick = {
                         onUserActivated()
                         runCatching { focusRequester.requestFocus() }
                         onCycleHistoryPrevious()
                     },
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
-                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Previous command")
+                    Icon(
+                        Icons.Default.KeyboardArrowUp,
+                        contentDescription = stringResource(R.string.dock_previous_cmd)
+                    )
                 }
                 IconButton(
                     onClick = {
@@ -361,16 +407,19 @@ private fun LineInputDockContent(
                         runCatching { focusRequester.requestFocus() }
                         onCycleHistoryNext()
                     },
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
-                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Next command")
+                    Icon(
+                        Icons.Default.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.dock_next_cmd)
+                    )
                 }
             }
 
             OutlinedTextField(
                 value = draft,
                 onValueChange = onDraftChange,
-                placeholder = { Text("Enter command…") },
+                placeholder = { Text(stringResource(R.string.dock_command_hint)) },
                 singleLine = true,
                 shape = RoundedCornerShape(24.dp),
                 keyboardOptions = KeyboardOptions(
@@ -388,7 +437,7 @@ private fun LineInputDockContent(
                             runCatching { focusRequester.requestFocus() }
                             onDraftChange(TextFieldValue(""))
                         }) {
-                            Icon(Icons.Default.Clear, contentDescription = "Clear input")
+                            Icon(Icons.Default.Clear, contentDescription = stringResource(R.string.dock_clear_input))
                         }
                     }
                 },
@@ -436,9 +485,10 @@ private fun LineInputDockContent(
 
             FilledIconButton(
                 onClick = { submitAndRetainFocus(draft.text, 0) },
+                enabled = isLineReady,
                 modifier = Modifier.size(48.dp)
             ) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send command")
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.dock_send_command))
             }
         }
     }
@@ -462,13 +512,14 @@ private fun CharInputDockContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Key input active — tap a key or type any character",
+                text = "Key input active — tap a key, story, or type any character",
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f)
             )
             Box(contentAlignment = Alignment.Center) {
                 // Sentinel BasicTextField captures Gboard/IME single keypresses and Backspace without requiring Enter
@@ -527,7 +578,8 @@ private fun CharInputDockContent(
                         focusRequester.requestFocus()
                         keyboardController?.show()
                     },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Keyboard")
                 }

@@ -88,4 +88,16 @@ class QuickCommandChipTest {
         assertTrue(FabulariumSettingsRepository.isBorderPreferenceEnabled("2"))
         assertFalse(FabulariumSettingsRepository.isBorderPreferenceEnabled(null))
     }
+
+    @Test
+    fun defaultChips_prioritizeCoreVerbsAndDirectionsAheadOfDiagonals() {
+        val labels = QuickCommandChipDefaults.DEFAULT_CHIPS.map { it.label }
+        val examIdx = labels.indexOf("EXAM")
+        val takeIdx = labels.indexOf("TAKE")
+        val undoIdx = labels.indexOf("UNDO")
+        val neIdx = labels.indexOf("NE")
+        assertTrue(examIdx in 0 until neIdx)
+        assertTrue(takeIdx in 0 until neIdx)
+        assertTrue(undoIdx in 0 until neIdx)
+    }
 }

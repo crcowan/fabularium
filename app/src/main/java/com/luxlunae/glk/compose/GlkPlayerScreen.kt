@@ -6,16 +6,27 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -26,6 +37,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -47,10 +60,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,6 +78,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.luxlunae.fabularium.R
 import com.luxlunae.fabularium.play.GueMapAutoFollowEngine
 import com.luxlunae.fabularium.play.GueMapCodec
 import com.luxlunae.fabularium.play.GueMapDocument
@@ -72,11 +92,14 @@ import com.luxlunae.fabularium.play.GueRoomCorner
 import com.luxlunae.fabularium.play.LocalGameDoc
 import com.luxlunae.fabularium.prefs.CommandTranscriptInputHelper
 import com.luxlunae.fabularium.prefs.FabulariumSettingsRepository
+import com.luxlunae.fabularium.ui.components.DevicePosture
 import com.luxlunae.fabularium.ui.components.GueMapNewMapDialog
 import com.luxlunae.fabularium.ui.components.GueMapSaveAsDialog
 import com.luxlunae.fabularium.ui.components.InGameDocsDialog
 import com.luxlunae.fabularium.ui.components.InGameGueMapPanel
+import com.luxlunae.fabularium.ui.components.PlayerMapSplitMode
 import com.luxlunae.fabularium.ui.components.QuickChipEditorDialog
+import com.luxlunae.fabularium.ui.components.ResponsivePostureSpec
 import com.luxlunae.glk.GLKConstants
 import com.luxlunae.glk.model.GLKModel
 import com.luxlunae.glk.repository.GlkInputRequest
@@ -273,7 +296,6 @@ fun GlkPlayerScreen(
 
     // Interactive GUEmap state
     var showMapPane by remember { mutableStateOf(false) }
-    var forceFullMapDialog by remember { mutableStateOf(false) }
     var mapReloadSeq by remember { mutableIntStateOf(0) }
     var availableMaps by remember { mutableStateOf<List<LocalGameDoc>>(emptyList()) }
     var activeMapFile by remember { mutableStateOf<File?>(null) }
@@ -1215,14 +1237,6 @@ fun GlkPlayerScreen(
         }
     }
 
-    BackHandler {
-        when {
-            showMapPane && forceFullMapDialog -> forceFullMapDialog = false
-            showMapPane -> showMapPane = false
-            else -> showExitConfirm = true
-        }
-    }
-
     val plannedRoute = remember(
         activeMapDoc,
         followState.currentRoomIndex,
@@ -1258,94 +1272,194 @@ fun GlkPlayerScreen(
         )?.roomIndex
     }
 
-    Scaffold(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = displayTitle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer
-                ),
-                navigationIcon = {
-                    IconButton(onClick = { showExitConfirm = true }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Exit story")
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { showMapPane = !showMapPane }) {
-                        Icon(
-                            imageVector = Icons.Default.Place,
-                            contentDescription = "Interactive map",
-                            tint = if (showMapPane) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                    }
-                    IconButton(onClick = { showChipCustomizer = true }) {
-                        Icon(Icons.Default.Edit, contentDescription = "Customize quick chips")
-                    }
-                    Box {
-                        IconButton(onClick = { showOverflowMenu = true }) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "Session menu")
-                        }
-                        DropdownMenu(
-                            expanded = showOverflowMenu,
-                            onDismissRequest = { showOverflowMenu = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Interactive map (.gmp)") },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    showMapPane = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Docs, Maps & Hints") },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    showDocsDialog = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Customize quick chips") },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    showChipCustomizer = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Exit game") },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    showExitConfirm = true
-                                }
-                            )
-                        }
-                    }
-                }
+    val density = LocalDensity.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val resizeDividerDesc = stringResource(R.string.player_resize_split_cd)
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val postureSpec = ResponsivePostureSpec.classify(maxWidth, maxHeight)
+        val supportedSplitModes = postureSpec.supportedPlayerSplitModes
+        var splitMode by remember(postureSpec.posture) { mutableStateOf(postureSpec.defaultPlayerSplitMode) }
+        var horizontalSplitFraction by remember { mutableFloatStateOf(0.56f) }
+        var verticalMapFraction by remember(postureSpec.posture) {
+            mutableFloatStateOf(
+                if (postureSpec.posture == DevicePosture.PHONE_PORTRAIT) 0.36f else 0.42f
             )
         }
-    ) { innerPadding ->
-        BoxWithConstraints(
+
+        val nextSplitMode: PlayerMapSplitMode? = if (supportedSplitModes.size > 1) {
+            val idx = supportedSplitModes.indexOf(splitMode).let { if (it < 0) 0 else it }
+            supportedSplitModes[(idx + 1) % supportedSplitModes.size]
+        } else {
+            null
+        }
+        val nextSplitLabel = when (nextSplitMode) {
+            PlayerMapSplitMode.LEFT_RIGHT -> stringResource(R.string.player_map_split_left_right)
+            PlayerMapSplitMode.TOP_BOTTOM -> stringResource(R.string.player_map_split_top_bottom)
+            PlayerMapSplitMode.NONE -> stringResource(R.string.player_map_modal_full)
+            null -> null
+        }
+
+        BackHandler {
+            when {
+                showMapPane && splitMode == PlayerMapSplitMode.NONE && postureSpec.isTabletClass -> {
+                    splitMode = postureSpec.defaultPlayerSplitMode
+                }
+                showMapPane -> showMapPane = false
+                else -> showExitConfirm = true
+            }
+        }
+
+        val topBarActions: @Composable () -> Unit = {
+            IconButton(
+                onClick = { showMapPane = !showMapPane },
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Place,
+                    contentDescription = stringResource(R.string.player_interactive_map),
+                    tint = if (showMapPane) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+            if (!postureSpec.isCompactWidth) {
+                IconButton(
+                    onClick = { showChipCustomizer = true },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = stringResource(R.string.player_customize_chips))
+                }
+            }
+            Box {
+                IconButton(
+                    onClick = { showOverflowMenu = true },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.player_session_menu))
+                }
+                DropdownMenu(
+                    expanded = showOverflowMenu,
+                    onDismissRequest = { showOverflowMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.player_interactive_map)) },
+                        onClick = {
+                            showOverflowMenu = false
+                            showMapPane = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.player_docs_maps_hints)) },
+                        onClick = {
+                            showOverflowMenu = false
+                            showDocsDialog = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.player_customize_chips)) },
+                        onClick = {
+                            showOverflowMenu = false
+                            showChipCustomizer = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.player_exit_story)) },
+                        onClick = {
+                            showOverflowMenu = false
+                            showExitConfirm = true
+                        }
+                    )
+                }
+            }
+        }
+
+        Scaffold(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            val isWideScreen = maxWidth >= 720.dp
-            val useSplitPane = showMapPane && !forceFullMapDialog && isWideScreen
+                .statusBarsPadding(),
+            topBar = {
+                if (postureSpec.isCompactHeight) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = { showExitConfirm = true },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = stringResource(R.string.player_exit_story)
+                                )
+                            }
+                            Text(
+                                text = displayTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            topBarActions()
+                        }
+                    }
+                } else {
+                    TopAppBar(
+                        windowInsets = WindowInsets(0),
+                        title = {
+                            Text(
+                                text = displayTitle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainer
+                        ),
+                        navigationIcon = {
+                            IconButton(
+                                onClick = { showExitConfirm = true },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = stringResource(R.string.player_exit_story)
+                                )
+                            }
+                        },
+                        actions = { topBarActions() }
+                    )
+                }
+            }
+        ) { innerPadding ->
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                val contentWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
+                val contentHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
+                val phonePeekPausedByIme = postureSpec.posture == DevicePosture.PHONE_PORTRAIT &&
+                    splitMode == PlayerMapSplitMode.TOP_BOTTOM &&
+                    imeVisible
+                val activeSplitMode = if (showMapPane && splitMode != PlayerMapSplitMode.NONE) {
+                    if (phonePeekPausedByIme) PlayerMapSplitMode.NONE else splitMode
+                } else {
+                    PlayerMapSplitMode.NONE
+                }
 
-            val mapPanelContent: @Composable (Modifier, String?, (() -> Unit)?) -> Unit =
-                { panelMod, expandLbl, onToggleExpand ->
+                val mapPanelContent: @Composable (Modifier, String?, (() -> Unit)?) -> Unit =
+                    { panelMod, expandLbl, onToggleExpand ->
                     InGameGueMapPanel(
                         availableMaps = availableMaps,
                         activeMapFile = activeMapFile,
@@ -1528,7 +1642,6 @@ fun GlkPlayerScreen(
                         expandLabel = expandLbl ?: "Expand",
                         onClose = {
                             showMapPane = false
-                            forceFullMapDialog = false
                         },
                         modifier = panelMod
                     )
@@ -1536,6 +1649,23 @@ fun GlkPlayerScreen(
 
             val storyPane: @Composable (Modifier) -> Unit = { storyMod ->
                 Column(modifier = storyMod) {
+                    if (showMapPane && phonePeekPausedByIme) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { keyboardController?.hide() }
+                        ) {
+                            Text(
+                                text = "Map peek paused while keyboard is open — tap to restore map",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
                     GlkScreenContent(
                         rootWindow = uiState.rootWindow,
                         screenBackgroundColor = uiState.screenBackgroundColor,
@@ -1629,37 +1759,100 @@ fun GlkPlayerScreen(
                             }
                         },
                         onCustomizeChipsClick = { showChipCustomizer = true },
-                        onReturnToLibrary = confirmExitAndResetMap
+                        onReturnToLibrary = confirmExitAndResetMap,
+                        isCompactWidth = postureSpec.isCompactWidth,
+                        isCompactHeight = postureSpec.isCompactHeight
                     )
                 }
             }
 
-            if (useSplitPane) {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    storyPane(Modifier.weight(0.56f).fillMaxHeight())
-                    VerticalDivider()
-                    mapPanelContent(
-                        Modifier.weight(0.44f).fillMaxHeight(),
-                        "Full",
-                        { forceFullMapDialog = true }
-                    )
+            when (activeSplitMode) {
+                PlayerMapSplitMode.LEFT_RIGHT -> {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        storyPane(Modifier.weight(horizontalSplitFraction).fillMaxHeight())
+                        Box(
+                            modifier = Modifier
+                                .width(12.dp)
+                                .fillMaxHeight()
+                                .draggable(
+                                    orientation = Orientation.Horizontal,
+                                    state = rememberDraggableState { deltaPx ->
+                                        horizontalSplitFraction =
+                                            (horizontalSplitFraction + deltaPx / contentWidthPx).coerceIn(0.38f, 0.70f)
+                                    }
+                                )
+                                .semantics { contentDescription = resizeDividerDesc },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            VerticalDivider()
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier
+                                    .width(4.dp)
+                                    .height(36.dp)
+                            ) {}
+                        }
+                        mapPanelContent(
+                            Modifier
+                                .weight(1f - horizontalSplitFraction)
+                                .fillMaxHeight()
+                                .clipToBounds(),
+                            nextSplitLabel,
+                            nextSplitMode?.let { nextMode -> { splitMode = nextMode } }
+                        )
+                    }
                 }
-            } else {
-                storyPane(Modifier.fillMaxSize())
+                PlayerMapSplitMode.TOP_BOTTOM -> {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        mapPanelContent(
+                            Modifier
+                                .weight(verticalMapFraction)
+                                .fillMaxWidth()
+                                .clipToBounds(),
+                            nextSplitLabel,
+                            nextSplitMode?.let { nextMode -> { splitMode = nextMode } }
+                        )
+                        Box(
+                            modifier = Modifier
+                                .height(14.dp)
+                                .fillMaxWidth()
+                                .draggable(
+                                    orientation = Orientation.Vertical,
+                                    state = rememberDraggableState { deltaPx ->
+                                        verticalMapFraction =
+                                            (verticalMapFraction + deltaPx / contentHeightPx).coerceIn(0.26f, 0.60f)
+                                    }
+                                )
+                                .semantics { contentDescription = resizeDividerDesc },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            HorizontalDivider()
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier
+                                    .width(36.dp)
+                                    .height(4.dp)
+                            ) {}
+                        }
+                        storyPane(Modifier.weight(1f - verticalMapFraction).fillMaxWidth())
+                    }
+                }
+                PlayerMapSplitMode.NONE -> {
+                    storyPane(Modifier.fillMaxSize())
+                }
             }
 
-            if (showMapPane && !useSplitPane) {
+            if (showMapPane && splitMode == PlayerMapSplitMode.NONE) {
                 Dialog(
-                    onDismissRequest = {
-                        showMapPane = false
-                        forceFullMapDialog = false
-                    },
+                    onDismissRequest = { showMapPane = false },
                     properties = DialogProperties(usePlatformDefaultWidth = false)
                 ) {
                     Surface(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(12.dp)
+                            .padding(if (postureSpec.isCompactHeight) 6.dp else 12.dp)
                             .clip(RoundedCornerShape(16.dp)),
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface
@@ -1668,13 +1861,14 @@ fun GlkPlayerScreen(
                             Modifier
                                 .fillMaxSize()
                                 .clipToBounds(),
-                            if (isWideScreen) "Split" else null,
-                            if (isWideScreen) { { forceFullMapDialog = false } } else null
+                            nextSplitLabel,
+                            nextSplitMode?.let { nextMode -> { splitMode = nextMode } }
                         )
                     }
                 }
             }
         }
+    }
     }
 
     uiState.filePrompt?.let { prompt ->

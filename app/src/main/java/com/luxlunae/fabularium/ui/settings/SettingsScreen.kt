@@ -10,16 +10,19 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ElevatedCard
@@ -42,6 +45,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -54,6 +60,7 @@ import com.luxlunae.fabularium.prefs.QuickCommandChipDefaults
 import com.luxlunae.fabularium.storage.CoreAssetsInstaller
 import com.luxlunae.fabularium.storage.FabulariumStorageManager
 import com.luxlunae.fabularium.ui.components.QuickChipEditorDialog
+import com.luxlunae.fabularium.ui.components.ResponsivePostureSpec
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -93,25 +100,36 @@ fun SettingsScreen(
             .getOrDefault("App-private storage")
     }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
     ) {
-        item {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Settings",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = "Configure gameplay input, Glk typography, speech, and interpreter options.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        val postureSpec = ResponsivePostureSpec.classify(maxWidth, maxHeight)
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxHeight()
+                .widthIn(max = postureSpec.maxReadablePanelWidthDp)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Spacer(Modifier.height(4.dp))
+                if (postureSpec.isCompactHeight) {
+                    Text(
+                        text = "Settings",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                }
+                Text(
+                    text = "Configure gameplay input, Glk typography, speech, and interpreter options.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
         // Gameplay & Keyboard UX
         item {
@@ -435,6 +453,7 @@ fun SettingsScreen(
         }
 
         item { Spacer(Modifier.height(24.dp)) }
+        }
     }
 
     if (showChipEditor) {
@@ -583,7 +602,9 @@ private fun SettingsGroupCard(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp)
+                modifier = Modifier
+                    .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp)
+                    .semantics { heading() }
             )
             content()
         }
@@ -601,9 +622,11 @@ private fun SwitchSettingRow(
         headlineContent = { Text(title) },
         supportingContent = { Text(subtitle) },
         trailingContent = {
-            Switch(checked = checked, onCheckedChange = onCheckedChange)
+            Switch(checked = checked, onCheckedChange = null)
         },
-        modifier = Modifier.clickable { onCheckedChange(!checked) }
+        modifier = Modifier
+            .semantics(mergeDescendants = true) {}
+            .clickable(role = Role.Switch) { onCheckedChange(!checked) }
     )
 }
 
@@ -617,7 +640,7 @@ private fun ClickableTextSettingRow(
         headlineContent = { Text(title) },
         supportingContent = { Text(value) },
         trailingContent = { Text("Edit", color = MaterialTheme.colorScheme.primary) },
-        modifier = Modifier.clickable(onClick = onClick)
+        modifier = Modifier.clickable(role = Role.Button, onClick = onClick)
     )
 }
 

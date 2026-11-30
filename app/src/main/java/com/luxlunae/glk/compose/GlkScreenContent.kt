@@ -2,11 +2,13 @@ package com.luxlunae.glk.compose
 
 import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -15,14 +17,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.FilledTonalButton
@@ -47,6 +52,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -55,7 +61,16 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
@@ -72,12 +87,13 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextIndent
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.Image
 import androidx.core.graphics.ColorUtils
+import com.luxlunae.fabularium.R
 import com.luxlunae.fabularium.prefs.CommandTranscriptInputHelper
 import com.luxlunae.glk.GLKConstants
 import com.luxlunae.glk.model.GLKModel
@@ -88,13 +104,9 @@ import com.luxlunae.glk.repository.GlkWindowNode
 import com.luxlunae.glk.repository.TadsLinkCommand
 import kotlin.math.roundToInt
 
-private const val TAG_GLK_LINK = "GLK_LINK"
-private const val TAG_TADS_LINK = "TADS_LINK"
-
 private data class TranscriptBlock(
     val id: String,
     val annotatedText: AnnotatedString,
-    val tadsLinks: Map<String, TadsLinkCommand>,
     val inlineImages: Map<String, InlineTextContent>,
     val hasHorizontalRule: Boolean
 )
@@ -388,8 +400,27 @@ private fun GlkTextBufferPane(
             baseFontSp = baseFontSp
         )
     }
+    val latestHyperlinkRequested by rememberUpdatedState(node.hyperlinkRequested)
+    val latestOnHyperlinkClick by rememberUpdatedState(onHyperlinkClick)
+    val latestOnTadsLinkClick by rememberUpdatedState(onTadsLinkClick)
+    val dispatchGlkLink = remember(node.windowId) {
+        { linkVal: Int ->
+            if (latestHyperlinkRequested) {
+                latestOnHyperlinkClick(node.windowId, linkVal)
+            }
+        }
+    }
+    val dispatchTadsLink = remember(node.windowId) {
+        { cmd: TadsLinkCommand ->
+            latestOnTadsLinkClick(node.windowId, cmd)
+        }
+    }
     val blocks = remember(node.runs, node.clearGeneration, node.revision, baseFontSp, hyperlinkColorArgb, node.backgroundColor) {
-        transcriptState.update(node.runs)
+        transcriptState.update(
+            runs = node.runs,
+            onActivateGlkLink = dispatchGlkLink,
+            onActivateTadsLink = dispatchTadsLink
+        )
     }
 
     val listState = rememberLazyListState()
@@ -456,17 +487,37 @@ private fun GlkTextBufferPane(
     val padTop = with(density) { node.padding.topPx.coerceAtLeast(6).toDp() }
     val padRight = with(density) { node.padding.rightPx.coerceAtLeast(8).toDp() }
     val padBottom = with(density) { node.padding.bottomPx.coerceAtLeast(6).toDp() }
+    val lineEndTapTolerancePx = with(density) { 12.dp.toPx() }
+    val liveAnnouncementText = remember(blocks, node.lineRequested, node.charRequested, model?.mEnableTextToSpeech) {
+        if (model?.mEnableTextToSpeech == true || (!node.lineRequested && !node.charRequested)) {
+            ""
+        } else {
+            blocks.lastOrNull()?.annotatedText?.text?.trim().orEmpty()
+        }
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(bgColor)
     ) {
+        if (liveAnnouncementText.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .size(1.dp)
+                    .alpha(0f)
+                    .semantics {
+                        liveRegion = LiveRegionMode.Polite
+                        contentDescription = liveAnnouncementText
+                    }
+            )
+        }
         SelectionContainer(
             modifier = Modifier.fillMaxSize()
         ) {
             LazyColumn(
                 state = listState,
+                horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(start = padLeft, top = padTop, end = padRight, bottom = padBottom)
@@ -482,80 +533,84 @@ private fun GlkTextBufferPane(
                     key = { "${node.clearGeneration}_${it.id}" },
                     contentType = { if (it.inlineImages.isNotEmpty()) "media" else "text" }
                 ) { block ->
-                if (block.hasHorizontalRule) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 8.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant
-                    )
-                }
-                if (block.annotatedText.isNotEmpty()) {
-                    var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
-                    Text(
-                        text = block.annotatedText,
-                        inlineContent = block.inlineImages,
-                        style = TextStyle(
-                            fontSize = baseFontSp.sp,
-                            lineHeight = (baseFontSp * leadingMultiplier).sp
-                        ),
-                        onTextLayout = { layoutResult = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .pointerInput(
-                                block.annotatedText,
-                                node.hyperlinkRequested,
-                                tapWordToInsert,
-                                node.lineRequested
-                            ) {
-                                detectTapGestures { offset ->
-                                    val layout = layoutResult ?: run {
-                                        onSurfaceTap()
-                                        return@detectTapGestures
-                                    }
-                                    val charOffset = layout.getOffsetForPosition(offset)
-                                        .coerceIn(0, (block.annotatedText.length - 1).coerceAtLeast(0))
-
-                                    val glkLinks = block.annotatedText.getStringAnnotations(
-                                        TAG_GLK_LINK,
-                                        charOffset,
-                                        charOffset
-                                    )
-                                    val linkVal = glkLinks.firstOrNull()?.item?.toIntOrNull()
-                                    if (linkVal != null && node.hyperlinkRequested) {
-                                        onHyperlinkClick(node.windowId, linkVal)
-                                        return@detectTapGestures
-                                    }
-
-                                    val tadsAnn = block.annotatedText.getStringAnnotations(
-                                        TAG_TADS_LINK,
-                                        charOffset,
-                                        charOffset
-                                    ).firstOrNull()
-                                    val tadsCmd = tadsAnn?.let { block.tadsLinks[it.item] }
-                                    if (tadsCmd != null) {
-                                        onTadsLinkClick(node.windowId, tadsCmd)
-                                        return@detectTapGestures
-                                    }
-
-                                    if (tapWordToInsert && node.lineRequested) {
-                                        val word = CommandTranscriptInputHelper.extractWordAtOffset(
-                                            block.annotatedText,
-                                            charOffset
-                                        )
-                                        if (word != null) {
-                                            onWordTapped(word)
+                    val proseBlockWidthMod = Modifier
+                        .widthIn(max = 680.dp)
+                        .fillMaxWidth()
+                    if (block.hasHorizontalRule) {
+                        HorizontalDivider(
+                            modifier = proseBlockWidthMod.padding(vertical = 8.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant
+                        )
+                    }
+                    if (block.annotatedText.isNotEmpty()) {
+                        var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+                        Text(
+                            text = block.annotatedText,
+                            inlineContent = block.inlineImages,
+                            style = TextStyle(
+                                fontSize = baseFontSp.sp,
+                                lineHeight = (baseFontSp * leadingMultiplier).sp
+                            ),
+                            onTextLayout = { layoutResult = it },
+                            modifier = proseBlockWidthMod
+                                .pointerInput(
+                                    block.annotatedText,
+                                    node.hyperlinkRequested,
+                                    tapWordToInsert,
+                                    node.lineRequested
+                                ) {
+                                    detectTapGestures { offset ->
+                                        val layout = layoutResult ?: run {
+                                            onSurfaceTap()
                                             return@detectTapGestures
                                         }
+                                        if (block.annotatedText.isEmpty() || layout.lineCount == 0) {
+                                            onSurfaceTap()
+                                            return@detectTapGestures
+                                        }
+                                        val charOffset = layout.getOffsetForPosition(offset)
+                                            .coerceIn(0, block.annotatedText.length - 1)
+                                        val lineIdx = layout.getLineForOffset(charOffset)
+                                            .coerceIn(0, layout.lineCount - 1)
+                                        val isBeyondLineBounds = offset.x < layout.getLineLeft(lineIdx) - lineEndTapTolerancePx ||
+                                            offset.x > layout.getLineRight(lineIdx) + lineEndTapTolerancePx ||
+                                            offset.y < layout.getLineTop(lineIdx) - lineEndTapTolerancePx ||
+                                            offset.y > layout.getLineBottom(lineIdx) + lineEndTapTolerancePx
+                                        if (isBeyondLineBounds) {
+                                            onSurfaceTap()
+                                            return@detectTapGestures
+                                        }
+
+                                        val hitLinks = block.annotatedText.getLinkAnnotations(charOffset, charOffset)
+                                        val hasActiveLink = hitLinks.any { range ->
+                                            val tag = (range.item as? LinkAnnotation.Clickable)?.tag.orEmpty()
+                                            tag.startsWith("tads:") || (tag.startsWith("glk:") && node.hyperlinkRequested)
+                                        }
+                                        if (hasActiveLink) {
+                                            // LinkAnnotation.Clickable dispatches link activation cleanly.
+                                            return@detectTapGestures
+                                        }
+
+                                        if (tapWordToInsert && node.lineRequested) {
+                                            val word = CommandTranscriptInputHelper.extractWordAtOffset(
+                                                block.annotatedText,
+                                                charOffset
+                                            )
+                                            if (word != null) {
+                                                onWordTapped(word)
+                                                return@detectTapGestures
+                                            }
+                                        }
+                                        onSurfaceTap()
                                     }
-                                    onSurfaceTap()
                                 }
-                            }
-                    )
+                        )
+                    }
+                }
+                item(key = "bottom_anchor_${node.clearGeneration}", contentType = "anchor") {
+                    Spacer(modifier = Modifier.height(2.dp))
                 }
             }
-            item(key = "bottom_anchor_${node.clearGeneration}", contentType = "anchor") {
-                Spacer(modifier = Modifier.height(2.dp))
-            }
-        }
         }
 
         if (showJumpToLatest) {
@@ -573,7 +628,7 @@ private fun GlkTextBufferPane(
             ) {
                 Icon(Icons.Default.KeyboardArrowDown, contentDescription = null)
                 Spacer(Modifier.width(4.dp))
-                Text("Jump to latest")
+                Text(stringResource(R.string.player_jump_to_latest))
             }
         }
     }
@@ -601,12 +656,48 @@ private fun GlkTextGridPane(
     val padTopDp = with(density) { node.padding.topPx.toDp() }
     val padRightDp = with(density) { node.padding.rightPx.toDp() }
     val padBottomDp = with(density) { node.padding.bottomPx.toDp() }
+    val latestHyperlinkRequested by rememberUpdatedState(node.hyperlinkRequested)
+    val latestOnHyperlinkClick by rememberUpdatedState(onHyperlinkClick)
+    val gridSummaryText = remember(node.lines) {
+        node.lines.joinToString("\n") { it.plainText.trimEnd() }.trim()
+    }
+    val gridLinkActions = remember(node.lines, node.hyperlinkRequested, node.windowId) {
+        if (!node.hyperlinkRequested) {
+            emptyList()
+        } else {
+            val seen = HashSet<Int>()
+            buildList {
+                node.lines.forEach { line ->
+                    line.runs.forEach { run ->
+                        val linkVal = run.hyperlinkValue
+                        val label = run.text.trim()
+                        if (linkVal != null && seen.add(linkVal)) {
+                            add(
+                                CustomAccessibilityAction("Activate ${label.ifEmpty { "link $linkVal" }}") {
+                                    latestOnHyperlinkClick(node.windowId, linkVal)
+                                    true
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .background(bgColor)
             .padding(start = padLeftDp, top = padTopDp, end = padRightDp, bottom = padBottomDp)
+            .semantics {
+                if (gridSummaryText.isNotEmpty()) {
+                    contentDescription = gridSummaryText
+                }
+                if (gridLinkActions.isNotEmpty()) {
+                    customActions = gridLinkActions
+                }
+            }
             .pointerInput(node.windowId, node.mouseRequested, node.hyperlinkRequested, node.cols, node.rows, node.hyperlinks) {
                 detectTapGestures { offset ->
                     val w = size.width
@@ -628,7 +719,8 @@ private fun GlkTextGridPane(
                 }
             }
     ) {
-        val availWidthPx = (constraints.maxWidth - node.padding.leftPx - node.padding.rightPx).coerceAtLeast(1)
+        // BoxWithConstraints already measures inside the padding applied above.
+        val availWidthPx = constraints.maxWidth.coerceAtLeast(1)
         val targetCols = maxOf(
             node.cols,
             node.lines.maxOfOrNull { it.plainText.length } ?: 0
@@ -657,7 +749,7 @@ private fun GlkTextGridPane(
             TextStyle(
                 fontSize = fittedFontSp.sp,
                 fontFamily = FontFamily.Monospace,
-                lineHeight = (fittedFontSp * 1.25f).sp,
+                lineHeight = (fittedFontSp * 1.18f).sp,
                 platformStyle = PlatformTextStyle(includeFontPadding = false),
                 lineHeightStyle = LineHeightStyle(
                     alignment = LineHeightStyle.Alignment.Center,
@@ -666,7 +758,11 @@ private fun GlkTextGridPane(
             )
         }
 
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+        ) {
             val defaultGridBgArgb = if (node.backgroundColor != 0) node.backgroundColor else AndroidColor.WHITE
             node.lines.forEach { line ->
                 val rowBgColor = remember(line, defaultGridBgArgb, bgColor) {
@@ -679,14 +775,24 @@ private fun GlkTextGridPane(
                         bgColor
                     }
                 }
-                val annotatedLine = remember(line, defaultGridBgArgb, linkColor) {
+                val annotatedLine = remember(line, defaultGridBgArgb, linkColor, node.windowId) {
                     buildAnnotatedString {
                         for (run in line.runs) {
                             val rawBg = if (run.backgroundColor != 0) run.backgroundColor else defaultGridBgArgb
                             val rawFg = if (run.textColor != 0) run.textColor else contrastSafeFallbackInk(rawBg, AndroidColor.BLACK)
                             val fg = if (run.isReverse) rawBg else rawFg
                             val bg = if (run.isReverse) rawFg else rawBg
-                            val hasLink = run.hyperlinkValue != null
+                            val linkVal = run.hyperlinkValue
+                            val hasLink = linkVal != null
+                            if (linkVal != null) {
+                                pushLink(
+                                    LinkAnnotation.Clickable("grid_glk_$linkVal") {
+                                        if (latestHyperlinkRequested) {
+                                            latestOnHyperlinkClick(node.windowId, linkVal)
+                                        }
+                                    }
+                                )
+                            }
                             pushStyle(
                                 SpanStyle(
                                     color = if (hasLink) linkColor else Color(fg),
@@ -699,6 +805,9 @@ private fun GlkTextGridPane(
                             )
                             append(run.text)
                             pop()
+                            if (linkVal != null) {
+                                pop()
+                            }
                         }
                     }
                 }
@@ -706,7 +815,6 @@ private fun GlkTextGridPane(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(rowBgColor)
-                        .padding(vertical = 2.dp)
                 ) {
                     Text(
                         text = annotatedLine,
@@ -734,12 +842,32 @@ private fun GlkGraphicsPane(
     val imageBitmap = remember(node.bitmap, node.revision) {
         node.bitmap?.takeIf { !it.isRecycled }?.asImageBitmap()
     }
+    val graphicsSummary = remember(node.widthGlk, node.heightGlk, node.mouseRequested) {
+        if (node.mouseRequested) {
+            "Interactive story graphics canvas (${node.widthGlk} by ${node.heightGlk})"
+        } else {
+            "Story illustration canvas (${node.widthGlk} by ${node.heightGlk})"
+        }
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(bgColor)
             .onSizeChanged { boxSize = it }
+            .semantics {
+                contentDescription = graphicsSummary
+                onClick(label = if (node.mouseRequested) "Tap graphics center" else "Continue") {
+                    if (node.mouseRequested) {
+                        val gx = (node.widthGlk / 2).coerceAtLeast(0)
+                        val gy = (node.heightGlk / 2).coerceAtLeast(0)
+                        onMouseClick(node.windowId, gx, gy)
+                    } else {
+                        onSurfaceTap()
+                    }
+                    true
+                }
+            }
             .pointerInput(node.windowId, node.mouseRequested, node.widthGlk, node.heightGlk) {
                 detectTapGestures { offset ->
                     if (node.mouseRequested && boxSize.width > 0 && boxSize.height > 0) {
@@ -962,7 +1090,11 @@ private class IncrementalTranscriptBuilder(
     private var lastRunCount = -1
     private var lastSnapshot: List<TranscriptBlock> = emptyList()
 
-    fun update(runs: List<GlkStyledRun>): List<TranscriptBlock> {
+    fun update(
+        runs: List<GlkStyledRun>,
+        onActivateGlkLink: (Int) -> Unit,
+        onActivateTadsLink: (TadsLinkCommand) -> Unit
+    ): List<TranscriptBlock> {
         if (runs.isEmpty()) {
             chunker.advance(emptyList())
             finalizedBlocks.clear()
@@ -998,7 +1130,9 @@ private class IncrementalTranscriptBuilder(
                     fallbackBgArgb = fallbackBgArgb,
                     hyperlinkColor = hyperlinkColor,
                     baseFontSp = baseFontSp,
-                    imageCache = imageCache
+                    imageCache = imageCache,
+                    onActivateGlkLink = onActivateGlkLink,
+                    onActivateTadsLink = onActivateTadsLink
                 )
             )
         }
@@ -1010,7 +1144,9 @@ private class IncrementalTranscriptBuilder(
             fallbackBgArgb = fallbackBgArgb,
             hyperlinkColor = hyperlinkColor,
             baseFontSp = baseFontSp,
-            imageCache = imageCache
+            imageCache = imageCache,
+            onActivateGlkLink = onActivateGlkLink,
+            onActivateTadsLink = onActivateTadsLink
         )
 
         val snapshot = ArrayList<TranscriptBlock>(finalizedBlocks.size + 1).apply {
@@ -1030,9 +1166,10 @@ private fun buildSingleTranscriptBlock(
     fallbackBgArgb: Int,
     hyperlinkColor: Color,
     baseFontSp: Int,
-    imageCache: MutableMap<String, ImageBitmap>
+    imageCache: MutableMap<String, ImageBitmap>,
+    onActivateGlkLink: (Int) -> Unit,
+    onActivateTadsLink: (TadsLinkCommand) -> Unit
 ): TranscriptBlock {
-    val tadsMap = mutableMapOf<String, TadsLinkCommand>()
     val inlineImages = mutableMapOf<String, InlineTextContent>()
     var hasHr = false
 
@@ -1062,7 +1199,7 @@ private fun buildSingleTranscriptBlock(
                     ) {
                         Image(
                             bitmap = cachedBitmap,
-                            contentDescription = null,
+                            contentDescription = "Story illustration $imgId",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -1127,12 +1264,18 @@ private fun buildSingleTranscriptBlock(
             }
 
             run.hyperlinkValue?.let { v ->
-                pushStringAnnotation(TAG_GLK_LINK, v.toString())
+                pushLink(
+                    LinkAnnotation.Clickable("glk:$v") {
+                        onActivateGlkLink(v)
+                    }
+                )
             }
             run.tadsLink?.let { cmd ->
-                val key = "${chunkIndex}_$idx"
-                tadsMap[key] = cmd
-                pushStringAnnotation(TAG_TADS_LINK, key)
+                pushLink(
+                    LinkAnnotation.Clickable("tads:${chunkIndex}_$idx") {
+                        onActivateTadsLink(cmd)
+                    }
+                )
             }
 
             pushStyle(
@@ -1168,7 +1311,6 @@ private fun buildSingleTranscriptBlock(
     return TranscriptBlock(
         id = "blk_$chunkIndex",
         annotatedText = annotated,
-        tadsLinks = tadsMap,
         inlineImages = inlineImages,
         hasHorizontalRule = hasHr
     )

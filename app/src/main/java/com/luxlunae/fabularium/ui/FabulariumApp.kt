@@ -36,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.luxlunae.fabularium.FabLogger
@@ -47,6 +48,7 @@ import com.luxlunae.fabularium.play.GameLibraryRepository
 import com.luxlunae.fabularium.prefs.FabulariumSettingsRepository
 import com.luxlunae.fabularium.storage.CoreAssetsInstaller
 import com.luxlunae.fabularium.storage.StagedSaveFile
+import com.luxlunae.fabularium.ui.components.ResponsivePostureSpec
 import com.luxlunae.fabularium.ui.library.GameLibraryScreen
 import com.luxlunae.fabularium.ui.settings.SettingsScreen
 import com.luxlunae.fabularium.ui.workspace.WorkspaceScreen
@@ -56,10 +58,10 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 
-private enum class AppDestination(val label: String, val icon: ImageVector) {
-    LIBRARY("Library", Icons.Default.Home),
-    WORKSPACE("Files", Icons.AutoMirrored.Filled.List),
-    SETTINGS("Settings", Icons.Default.Settings)
+private enum class AppDestination(val labelResId: Int, val icon: ImageVector) {
+    LIBRARY(R.string.nav_library, Icons.Default.Home),
+    WORKSPACE(R.string.nav_workspace, Icons.AutoMirrored.Filled.List),
+    SETTINGS(R.string.nav_settings, Icons.Default.Settings)
 }
 
 /**
@@ -177,31 +179,35 @@ fun FabulariumApp() {
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp
+        val postureSpec = ResponsivePostureSpec.classify(maxWidth, maxHeight)
+        val useRail = postureSpec.useNavigationRail
 
         Scaffold(
             topBar = {
-                CenterAlignedTopAppBar(
-                    title = {
-                        val subtitle = when (currentDestination) {
-                            AppDestination.LIBRARY -> "Fabularium"
-                            AppDestination.WORKSPACE -> "Workspace"
-                            AppDestination.SETTINGS -> "Settings"
+                if (postureSpec.showTopAppBar) {
+                    CenterAlignedTopAppBar(
+                        title = {
+                            val titleResId = when (currentDestination) {
+                                AppDestination.LIBRARY -> R.string.title_fabularium
+                                AppDestination.WORKSPACE -> R.string.title_workspace
+                                AppDestination.SETTINGS -> R.string.title_settings
+                            }
+                            Text(stringResource(titleResId))
                         }
-                        Text(subtitle)
-                    }
-                )
+                    )
+                }
             },
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 if (!useRail) {
                     NavigationBar {
                         AppDestination.entries.forEach { dest ->
+                            val label = stringResource(dest.labelResId)
                             NavigationBarItem(
                                 selected = currentDestination == dest,
                                 onClick = { currentDestination = dest },
-                                icon = { Icon(dest.icon, contentDescription = dest.label) },
-                                label = { Text(dest.label) }
+                                icon = { Icon(dest.icon, contentDescription = label) },
+                                label = { Text(label) }
                             )
                         }
                     }
@@ -216,11 +222,12 @@ fun FabulariumApp() {
                 if (useRail) {
                     NavigationRail(modifier = Modifier.fillMaxHeight()) {
                         AppDestination.entries.forEach { dest ->
+                            val label = stringResource(dest.labelResId)
                             NavigationRailItem(
                                 selected = currentDestination == dest,
                                 onClick = { currentDestination = dest },
-                                icon = { Icon(dest.icon, contentDescription = dest.label) },
-                                label = { Text(dest.label) }
+                                icon = { Icon(dest.icon, contentDescription = label) },
+                                label = { Text(label) }
                             )
                         }
                     }
@@ -245,6 +252,7 @@ fun FabulariumApp() {
                                     )
                                 }
                             },
+                            onCancelFetchMetadata = libraryRepository::cancelMetadataFetch,
                             onSelectGame = { libraryRepository.selectGame(it.ifid) },
                             onPlayGame = launchGame,
                             onFetchMetadata = { game ->

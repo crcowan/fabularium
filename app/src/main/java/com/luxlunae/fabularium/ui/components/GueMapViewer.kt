@@ -82,6 +82,12 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import com.luxlunae.fabularium.R
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -492,6 +498,9 @@ fun GueMapExplorerPane(
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val zoomOutDesc = stringResource(R.string.map_zoom_out)
+                val fitDesc = stringResource(R.string.map_fit_screen)
+                val zoomInDesc = stringResource(R.string.map_zoom_in)
                 TextButton(
                     onClick = {
                         val old = scale
@@ -502,13 +511,17 @@ fun GueMapExplorerPane(
                         }
                         scale = newScale
                     },
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                    modifier = Modifier.defaultMinSize(minWidth = 32.dp, minHeight = 32.dp)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 44.dp, minHeight = 48.dp)
+                        .semantics { contentDescription = zoomOutDesc }
                 ) { Text("−") }
                 TextButton(
                     onClick = fitToViewport,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                    modifier = Modifier.defaultMinSize(minWidth = 36.dp, minHeight = 32.dp)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 44.dp, minHeight = 48.dp)
+                        .semantics { contentDescription = fitDesc }
                 ) { Text("Fit") }
                 TextButton(
                     onClick = {
@@ -520,8 +533,10 @@ fun GueMapExplorerPane(
                         }
                         scale = newScale
                     },
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                    modifier = Modifier.defaultMinSize(minWidth = 32.dp, minHeight = 32.dp)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 44.dp, minHeight = 48.dp)
+                        .semantics { contentDescription = zoomInDesc }
                 ) { Text("+") }
                 if (currentRoomIndex != null) {
                     IconButton(
@@ -529,18 +544,21 @@ fun GueMapExplorerPane(
                             onSelectRoom(currentRoomIndex)
                             centerOnRoom(currentRoomIndex)
                         },
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
-                        Icon(Icons.Default.Place, contentDescription = "Center on current room")
+                        Icon(
+                            Icons.Default.Place,
+                            contentDescription = stringResource(R.string.map_center_room)
+                        )
                     }
                 }
                 IconButton(
                     onClick = { showSearch = !showSearch },
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = if (showSearch) Icons.Default.Close else Icons.Default.Search,
-                        contentDescription = "Search rooms and notes"
+                        contentDescription = stringResource(R.string.map_search_rooms)
                     )
                 }
             }
@@ -843,8 +861,11 @@ fun GueMapExplorerPane(
             }
         }
 
-        // Selected room card or map-level notes summary
+        // Selected room card or map-level notes summary (collapsible so the map canvas stays roomy)
         val activeRoom = selectedRoomIndex?.let { idx -> doc.rooms.getOrNull(idx)?.let { idx to it } }
+        var roomCardExpanded by remember(selectedRoomIndex, canMutate) {
+            mutableStateOf(canMutate)
+        }
         if (activeRoom != null) {
             val (roomIdx, room) = activeRoom
             HorizontalDivider()
@@ -855,23 +876,35 @@ fun GueMapExplorerPane(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = if (canMutate) 280.dp else 220.dp)
+                        .heightIn(max = if (canMutate) 260.dp else 210.dp)
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    if (!canMutate) {
+                                        inspectingRoomIdx = roomIdx
+                                    } else {
+                                        roomCardExpanded = !roomCardExpanded
+                                    }
+                                }
+                        ) {
                             Text(
                                 text = room.singleLineTitle.ifBlank {
                                     if (room.isCorner) "Corner Bend #$roomIdx" else "Room #$roomIdx"
                                 },
                                 style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             if (roomIdx == currentRoomIndex) {
                                 Text(
@@ -880,6 +913,14 @@ fun GueMapExplorerPane(
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Medium
                                 )
+                            } else if (!roomCardExpanded && room.note.isNotBlank()) {
+                                Text(
+                                    text = room.note.trim(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                         if (!room.isCorner && onSetCurrentRoom != null && roomIdx != currentRoomIndex) {
@@ -887,9 +928,21 @@ fun GueMapExplorerPane(
                                 Text("You Are Here")
                             }
                         }
+                        if (!canMutate) {
+                            TextButton(
+                                onClick = { roomCardExpanded = !roomCardExpanded },
+                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            ) {
+                                Text(
+                                    stringResource(
+                                        if (roomCardExpanded) R.string.map_inspector_hide else R.string.map_inspector_show
+                                    )
+                                )
+                            }
+                        }
                     }
 
-                    if (room.note.isNotBlank()) {
+                    if (roomCardExpanded && room.note.isNotBlank()) {
                         Text(
                             text = room.note.trim(),
                             style = MaterialTheme.typography.bodySmall,
@@ -955,7 +1008,7 @@ fun GueMapExplorerPane(
                     val exits = remember(doc, roomIdx, visibleRoomSet) {
                         GueMapPathfinder.outgoingExits(doc, roomIdx, allowedRooms = visibleRoomSet)
                     }
-                    if (exits.isNotEmpty() && !room.isCorner) {
+                    if (roomCardExpanded && exits.isNotEmpty() && !room.isCorner) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -988,7 +1041,7 @@ fun GueMapExplorerPane(
                     }
 
                     // Shortest-path route controls when anchored elsewhere
-                    if (!room.isCorner && currentRoomIndex != null && currentRoomIndex != roomIdx) {
+                    if (roomCardExpanded && !room.isCorner && currentRoomIndex != null && currentRoomIndex != roomIdx) {
                         val route = plannedRoute
                         if (route.isEmpty()) {
                             Text(
@@ -1446,9 +1499,64 @@ private fun GueMapCanvasView(
     val arrowPath = remember { Path() }
     val gridPointsBuffer = remember { ArrayList<Offset>(256) }
 
+    val accessibleRooms = remember(doc, visibleRooms, currentRoomIndex) {
+        buildList {
+            if (currentRoomIndex != null && currentRoomIndex in doc.rooms.indices) {
+                val cur = doc.rooms[currentRoomIndex]
+                if (!cur.isCorner) {
+                    add(currentRoomIndex to cur.singleLineTitle.ifBlank { "Room #$currentRoomIndex" })
+                }
+            }
+            doc.rooms.forEachIndexed { idx, room ->
+                if (idx == currentRoomIndex || room.isCorner) return@forEachIndexed
+                if (visibleRooms != null && idx !in visibleRooms) return@forEachIndexed
+                val title = room.singleLineTitle.trim()
+                if (title.isNotEmpty()) {
+                    add(idx to title)
+                }
+                if (size >= 10) return@buildList
+            }
+        }
+    }
+    val currentRoomName = currentRoomIndex?.let { idx ->
+        doc.rooms.getOrNull(idx)?.singleLineTitle?.takeIf { it.isNotBlank() }
+    }
+    val selectedRoomName = selectedRoomIndex?.let { idx ->
+        doc.rooms.getOrNull(idx)?.singleLineTitle?.takeIf { it.isNotBlank() }
+    }
+    val mapSummaryDescription = remember(doc.name, currentRoomName, selectedRoomName, doc.rooms.size) {
+        val totalRooms = doc.rooms.count { !it.isCorner }
+        buildString {
+            append("Interactive map ")
+            append(doc.name.ifBlank { "Untitled" })
+            append(". ")
+            append(totalRooms)
+            append(" rooms.")
+            if (currentRoomName != null) {
+                append(" Current room: ")
+                append(currentRoomName)
+                append(".")
+            }
+            if (selectedRoomName != null && selectedRoomName != currentRoomName) {
+                append(" Selected room: ")
+                append(selectedRoomName)
+                append(".")
+            }
+        }
+    }
+
     Canvas(
         modifier = modifier
             .clipToBounds()
+            .semantics {
+                contentDescription = mapSummaryDescription
+                customActions = accessibleRooms.map { (roomIdx, roomTitle) ->
+                    CustomAccessibilityAction("Select $roomTitle") {
+                        latestOnSelectRoom(roomIdx)
+                        true
+                    }
+                }
+            }
             .pointerInput(cellWPx, cellHPx) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -2032,8 +2140,8 @@ fun InGameGueMapPanel(
                 if (onToggleExpandOrDialog != null) {
                     TextButton(
                         onClick = onToggleExpandOrDialog,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                        modifier = Modifier.defaultMinSize(minWidth = 36.dp, minHeight = 32.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     ) {
                         Text(expandLabel, style = MaterialTheme.typography.labelMedium)
                     }
@@ -2042,49 +2150,137 @@ fun InGameGueMapPanel(
 
             IconButton(
                 onClick = onClose,
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.size(48.dp)
             ) {
-                Icon(Icons.Default.Close, contentDescription = "Close map")
+                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.player_close_map))
             }
         }
 
-        // Optional cross-map match banner (e.g., West of House lives in Zork1_House while Zork1_GUE is open)
-        if (crossMapSuggestion != null && onAcceptCrossMapSuggestion != null) {
-            val roomLabel = crossMapSuggestion.document.rooms
-                .getOrNull(crossMapSuggestion.matchedRoomIndex)?.singleLineTitle.orEmpty()
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onAcceptCrossMapSuggestion),
-                color = MaterialTheme.colorScheme.tertiaryContainer
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "\"$roomLabel\" is in ${crossMapSuggestion.file.nameWithoutExtension}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "Switch Map",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+        // Show at most ONE prioritized status strip so the canvas isn't pushed off small viewports.
+        val suggestedRoom = suggestedRoomIndex?.let { idx -> activeDoc?.rooms?.getOrNull(idx)?.let { idx to it } }
+        when {
+            duplicateMergeSuggestion != null && onAcceptDuplicateMerge != null && activeDoc != null -> {
+                val (_, existingIdx, _) = duplicateMergeSuggestion
+                val dupName = activeDoc.rooms.getOrNull(existingIdx)?.singleLineTitle?.ifBlank { "Room #$existingIdx" }
+                if (dupName != null) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onAcceptDuplicateMerge),
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Loop back? \"$dupName\" already on map",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Link Existing",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                 }
             }
-        } else {
-            // Optional status-bar match suggestion when unanchored within current map
-            val suggestedRoom = suggestedRoomIndex?.let { idx -> activeDoc?.rooms?.getOrNull(idx)?.let { idx to it } }
-            if (currentRoomIndex == null && suggestedRoom != null) {
+            crossMapSuggestion != null && onAcceptCrossMapSuggestion != null -> {
+                val roomLabel = crossMapSuggestion.document.rooms
+                    .getOrNull(crossMapSuggestion.matchedRoomIndex)?.singleLineTitle.orEmpty()
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onAcceptCrossMapSuggestion),
+                    color = MaterialTheme.colorScheme.tertiaryContainer
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "\"$roomLabel\" is in ${crossMapSuggestion.file.nameWithoutExtension}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Switch Map",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+            activeDoc != null && isProtectedOriginal && (hasUnsavedChanges || editMode) -> {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = if (hasUnsavedChanges) {
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (hasUnsavedChanges) {
+                                "Unsaved edits — original untouched"
+                            } else {
+                                "Original protected — Save As to keep edits"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (hasUnsavedChanges) {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (hasUnsavedChanges && onDiscardUnsavedClicked != null) {
+                            Text(
+                                text = "Discard",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.clickable(onClick = onDiscardUnsavedClicked)
+                            )
+                        }
+                        if (onSaveAsClicked != null) {
+                            Text(
+                                text = stringResource(R.string.map_save_as),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.clickable(onClick = onSaveAsClicked)
+                            )
+                        }
+                    }
+                }
+            }
+            currentRoomIndex == null && suggestedRoom != null -> {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2118,17 +2314,11 @@ fun InGameGueMapPanel(
                     }
                 }
             }
-        }
-
-        // Optional duplicate-title loop-closure suggestion after an auto-mapped step
-        if (duplicateMergeSuggestion != null && onAcceptDuplicateMerge != null && activeDoc != null) {
-            val (_, existingIdx, _) = duplicateMergeSuggestion
-            val dupName = activeDoc.rooms.getOrNull(existingIdx)?.singleLineTitle?.ifBlank { "Room #$existingIdx" }
-            if (dupName != null) {
+            activeDoc != null && !autoFollowEnabled && !autoMapEnabled -> {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(onClick = onAcceptDuplicateMerge),
+                        .clickable(onClick = onToggleAutoFollow),
                     color = MaterialTheme.colorScheme.secondaryContainer
                 ) {
                     Row(
@@ -2139,109 +2329,21 @@ fun InGameGueMapPanel(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Loop back? \"$dupName\" already on map",
+                            text = "Auto-follow paused — tap to resume",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.weight(1f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "Link Existing",
+                            text = "Resume",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
-                }
-            }
-        }
-
-        // Protect downloaded/external originals while offering Save As / Discard on edits
-        if (activeDoc != null && isProtectedOriginal && (hasUnsavedChanges || editMode)) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = if (hasUnsavedChanges) {
-                    MaterialTheme.colorScheme.tertiaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHighest
-                }
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = if (hasUnsavedChanges) {
-                            "Unsaved edits — downloaded original stays untouched"
-                        } else {
-                            "Downloaded original protected — edits require Save As"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (hasUnsavedChanges) {
-                            MaterialTheme.colorScheme.onTertiaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.weight(1f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (hasUnsavedChanges && onDiscardUnsavedClicked != null) {
-                        Text(
-                            text = "Discard",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.clickable(onClick = onDiscardUnsavedClicked)
-                        )
-                    }
-                    if (onSaveAsClicked != null) {
-                        Text(
-                            text = "Save As",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.clickable(onClick = onSaveAsClicked)
-                        )
-                    }
-                }
-            }
-        }
-
-        // Clear indicator when Auto-Follow is paused so map freeze isn't silent
-        if (activeDoc != null && !autoFollowEnabled && !autoMapEnabled) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggleAutoFollow),
-                color = MaterialTheme.colorScheme.secondaryContainer
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Auto-follow paused — map won't move as you play",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Resume",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
                 }
             }
         }
