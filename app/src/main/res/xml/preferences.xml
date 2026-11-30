@@ -317,7 +317,7 @@
         <EditTextPreference
             android:defaultValue=""
             android:key="pref_fileMgmtAppPath"
-            android:summary="By default, if this setting is invalid or blank, Fabularium's root directory will be located in the top-most directory of your shared / external storage. To override that default, specify another valid (absolute) path here."
+            android:summary="By default, if this setting is invalid or blank, Fabularium stores files in app-private storage (Scoped Storage compatible). To override that default, specify another writable (absolute) path here."
             android:title="Root path" />
         <EditTextPreference
             android:defaultValue=""

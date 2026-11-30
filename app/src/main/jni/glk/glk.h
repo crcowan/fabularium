@@ -3,6 +3,7 @@
 
 #include <jni.h>
 #include <limits.h>
+#include <stddef.h>
 #include <time.h>
 
 /* glk.h: Header file for Glk API, version 0.7.5.
@@ -485,10 +486,35 @@ extern void garglk_set_reversevideo_stream(strid_t str, glui32 reverse);
 #define keycode_MouseWheelUp        (0xffffeffe)
 #define keycode_MouseWheelDown      (0xffffefff)
 
+/* Fabularium HTML & TADS banner extensions (defined in glk.c) */
+struct os_banner_info_t;
+extern void fab_set_html_mode(int on);
+extern void fab_new_html_page(winid_t mainwin);
+extern int tads_get_input(unsigned char *buf, size_t len, int initlen, winid_t mainwin, int timer);
+extern void tads_put_string(const char *buf, size_t len);
+extern void *tadsban_create(void *parent, int where, void *other, int wintype,
+                           int align, int siz, int siz_units, unsigned long style);
+extern int tadsban_get_charwidth(void *banner_handle);
+extern int tadsban_get_charheight(void *banner_handle);
+extern int tadsban_getinfo(void *banner_handle, struct os_banner_info_t *info);
+extern void tadsban_delete(void *banner_handle);
+extern void tadsban_orphan(void *banner_handle);
+extern void tadsban_clear(void *banner_handle);
+extern void tadsban_disp(void *banner_handle, const char *txt, size_t len);
+extern void tadsban_set_attr(void *banner_handle, int attr);
+extern void tadsban_set_color(void *banner_handle, int fg, int bg);
+extern void tadsban_set_screen_color(void *banner_handle, int color);
+extern void tadsban_flush(void *banner_handle);
+extern void tadsban_set_size(void *banner_handle, int siz, int siz_units, int is_advisory);
+extern void tadsban_size_to_contents(void *banner_handle);
+extern void tadsban_start_html(void *banner_handle);
+extern void tadsban_end_html(void *banner_handle);
+extern void tadsban_goto(void *banner_handle, int row, int col);
+
 /* other utility functions */
 void fatalError (const char * s);
 void initByteBuffers(int max_refs);
-void freeByteBuffers();
+void freeByteBuffers(void);
 jobject wrapByteBuffer(void* address, jlong capacity);
 void unwrapByteBuffer(JNIEnv * e, jobject bb);
 

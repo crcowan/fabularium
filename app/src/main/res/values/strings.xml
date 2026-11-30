@@ -126,6 +126,7 @@
     <string name="menu_licenses">Licenses</string>
     <string name="menu_add_to_game_list_auto">Add to Game List (auto)</string>
     <string name="menu_add_to_game_list_manual">Add to Game List (manual)</string>
+    <string name="menu_import_story">Import story</string>
     <string name="menu_refresh_db">Refresh</string>
     <string name="menu_uncompress">Unzip</string>
     <string name="menu_agt2agx">Agt2Agx</string>
@@ -174,6 +175,8 @@
 
     <string name="renameGlkFile">Rename</string>
     <string name="deleteGLKFile">Delete</string>
+    <string name="exportGlkFile">Export</string>
+    <string name="glk_file_import_saf">Import…</string>
 
     <string name="permission_rationale_extstorage">
         I need your permission to access files in order

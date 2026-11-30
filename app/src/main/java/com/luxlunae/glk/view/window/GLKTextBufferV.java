@@ -27,8 +27,8 @@ import android.content.res.Resources;
 import android.graphics.Canvas;
 import android.graphics.Path;
 import android.graphics.Point;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import android.text.DynamicLayout;
 import android.text.Layout;
 import android.text.Layout.Alignment;
@@ -167,6 +167,7 @@ public class GLKTextBufferV extends GLKTextWindowV implements HVScrollView.Scrol
                 String input = mModel.mInput.toString();
                 announceForAccessibility(input);
                 mModel.echoString(input);
+                mModel.getGLKModel().mSessionRepository.recordCompletedLineInput(mModel.getStreamId(), input);
                 len = mModel.mCharsetMgr.putGLKString(input, mModel.mInputBB, mModel.mIs32Bit, false);
             } else {
                 len = 0;
@@ -592,9 +593,11 @@ public class GLKTextBufferV extends GLKTextWindowV implements HVScrollView.Scrol
         mModel.mInput.append(r);
 
         if (!link.mNoEnter) {
+            String submitted = mModel.mInput.toString();
             if (mModel.mInputBB != null) {
-                mModel.mCharsetMgr.putGLKString(mModel.mInput.toString(), mModel.mInputBB, mModel.mIs32Bit, false);
+                mModel.mCharsetMgr.putGLKString(submitted, mModel.mInputBB, mModel.mIs32Bit, false);
             }
+            mModel.getGLKModel().mSessionRepository.recordCompletedLineInput(mModel.getStreamId(), submitted);
             drawInput();
             scrollToEnd();
             stopComposing(false);

@@ -36,8 +36,8 @@ static int32 get_story_file_IFID(void *story_file, int32 extent, char *output, i
 
 
  if (extent<256) return INVALID_STORY_FILE_RV;
- for(i=0;i<extent;i++) if (memcmp((char *)story_file+i,"UUID://",7)==0) break;
- if (i<extent) /* Found explicit IFID */
+ for(i=0;i<=extent-7;i++) if (memcmp((char *)story_file+i,"UUID://",7)==0) break;
+ if (i<=extent-7) /* Found explicit IFID */
   {
    for(j=i+7;j<extent && ((char *)story_file)[j]!='/';j++);
    if (j<extent)

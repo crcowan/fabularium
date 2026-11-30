@@ -26,8 +26,8 @@ import android.content.pm.ApplicationInfo;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.ResultReceiver;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.luxlunae.glk.GLKConstants;
 
@@ -108,8 +108,8 @@ public class RunProgramService extends Service {
             stopSelfResult(startId);
             return START_NOT_STICKY;
         }
-        ApplicationInfo appInfo = getApplicationContext().getApplicationInfo();
-        String progLibPath = appInfo.nativeLibraryDir + "/lib" + argv[0] + ".so";
+        String progLibPath = com.luxlunae.fabularium.storage.NativeLibraryResolver.resolveSharedLibraryArg(
+                getApplicationContext(), argv[0]);
 
         // Start the program
         String outputFilePath;

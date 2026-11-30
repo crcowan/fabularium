@@ -36,9 +36,9 @@ jmp_buf term_buf;
 
 void cleanup(int argc, const char** argv, int sout, int serr) {
   for (int i = 0; i < argc; i++) {
-    free(argv[i]);
+    free((void *)argv[i]);
   }
-  free(argv);
+  free((void *)argv);
 
   /* restore stdout and stderr */
   fflush(NULL);
@@ -92,7 +92,7 @@ JNIEXPORT jint JNICALL Java_com_luxlunae_fabularium_RunProgramService_runProgram
  
     /* Get symbols */
     dlerror();
-    prog_main = dlsym(prog, "main");
+    prog_main = (p_main)dlsym(prog, "main");
     if ((error = dlerror())) {
      fprintf(stderr, "Couldn't find main function: %s\n", error);
      return 1;

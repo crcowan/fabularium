@@ -20,16 +20,12 @@
 package com.luxlunae.glk;
 
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.graphics.Color;
-import android.os.Environment;
-import android.preference.PreferenceManager;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
-import com.luxlunae.fabularium.PreferencesActivity;
+import com.luxlunae.fabularium.storage.FabulariumStorageManager;
 
-import java.io.File;
 import java.io.IOException;
 
 public final class GLKConstants {
@@ -245,22 +241,6 @@ public final class GLKConstants {
     // platforms generally do not support scrollbars.
     public static final int TADS_BANNER_STYLE_VSCROLL = 0x00000002;
     public static final int TADS_BANNER_STYLE_HSCROLL = 0x00000004;
-    // Default paths
-    private static final String DEFAULT_APP_DIR = Environment.getExternalStorageDirectory().getPath() + "/Fabularium/";
-    private static final String DEFAULT_GAME_SUBDIR = "Games/";
-    private static final String DEFAULT_GAME_DATA_SUBDIR = "GameData/";
-    private static final String DEFAULT_PROJECTS_SUBDIR = "Projects/";
-    private static final String DEFAULT_LIB_SUBDIR = "Lib/";
-    private static final String DEFAULT_INCLUDE_SUBDIR = "Include/";
-    private static final String DEFAULT_FONTS_SUBDIR = "Fonts/";
-    // inform paths
-    private static final String INFORM_LIB_SUBDIR = "Inform/";
-    private static final String INFORM_INCLUDE_SUBDIR = "Inform/";
-    // tads3 paths
-    private static final String TADS3_LIB_SUBDIR = "Tads3/";
-    private static final String TADS3_INCLUDE_SUBDIR = "Tads3/";
-    // adrift paths
-    private static final String ADRIFT_LIB_SUBDIR = "Adrift/";
 
     // BLORB CONSTANTS
     // Automatically scroll the banner vertically/horizontally whenever new
@@ -331,99 +311,7 @@ public final class GLKConstants {
      */
     @NonNull
     public static String getDir(@NonNull Context c, @Nullable SUBDIR subdir) throws IOException, SecurityException {
-        SharedPreferences sharedPref = PreferenceManager.getDefaultSharedPreferences(c);
-        String path;
-
-        // Construct the directory path
-        if (subdir == null) {
-            path = sharedPref.getString(PreferencesActivity.KEY_PREF_APP_PATH, "");
-            if (path.equals("")) {
-                // Default path
-                path = DEFAULT_APP_DIR;
-
-                // If the directory doesn't already exist, try to create it
-                if (!GLKUtils.makeDir(path)) {
-                    throw new IOException();
-                }
-            } else {
-                // User override
-                if (!path.endsWith("/")) {
-                    path = path.concat("/");
-                }
-
-                // If the directory doesn't already exist, throw an exception
-                // We are more conservative for user overrides - don't automatically
-                // create any directories - let user do that!!
-                File f = new File(path);
-                if (!f.exists()) {
-                    throw new IOException();
-                }
-            }
-        } else {
-            String arg = null;
-            String defSubDir = null;
-            switch (subdir) {
-                case GAME:
-                    arg = PreferencesActivity.KEY_PREF_GAME_PATH;
-                    defSubDir = DEFAULT_GAME_SUBDIR;
-                    break;
-                case GAMEDATA:
-                    arg = PreferencesActivity.KEY_PREF_GAME_DATA_PATH;
-                    defSubDir = DEFAULT_GAME_DATA_SUBDIR;
-                    break;
-                case PROJECTS:
-                    arg = PreferencesActivity.KEY_PREF_PROJECTS_PATH;
-                    defSubDir = DEFAULT_PROJECTS_SUBDIR;
-                    break;
-                case LIB:
-                    arg = PreferencesActivity.KEY_PREF_LIB_PATH;
-                    defSubDir = DEFAULT_LIB_SUBDIR;
-                    break;
-                case LIB_INFORM:
-                    return getDir(c, SUBDIR.LIB) + INFORM_LIB_SUBDIR;
-                case LIB_TADS3:
-                    return getDir(c, SUBDIR.LIB) + TADS3_LIB_SUBDIR;
-                case LIB_ADRIFT:
-                    return getDir(c, SUBDIR.LIB) + ADRIFT_LIB_SUBDIR;
-                case INCLUDE:
-                    arg = PreferencesActivity.KEY_PREF_INCLUDE_PATH;
-                    defSubDir = DEFAULT_INCLUDE_SUBDIR;
-                    break;
-                case INCLUDE_INFORM:
-                    return getDir(c, SUBDIR.INCLUDE) + INFORM_INCLUDE_SUBDIR;
-                case INCLUDE_TADS3:
-                    return getDir(c, SUBDIR.INCLUDE) + TADS3_INCLUDE_SUBDIR;
-                case FONTS:
-                    arg = PreferencesActivity.KEY_PREF_FONTS_PATH;
-                    defSubDir = DEFAULT_FONTS_SUBDIR;
-                    break;
-            }
-            path = sharedPref.getString(arg, "");
-            if (path.equals("")) {
-                // Default path
-                path = getDir(c, null) + defSubDir;
-
-                // If the directory doesn't already exist, try to create it
-                if (!GLKUtils.makeDir(path)) {
-                    throw new IOException();
-                }
-            } else {
-                // User override
-                if (!path.endsWith("/")) {
-                    path = path.concat("/");
-                }
-
-                // If the directory doesn't already exist, throw an exception
-                // We are more conservative for user overrides - don't automatically
-                // create any directories - let user do that!!
-                File f = new File(path);
-                if (!f.exists()) {
-                    throw new IOException();
-                }
-            }
-        }
-
-        return path;
+        return FabulariumStorageManager.resolveDirPath(c, subdir);
     }
 
     public static String gestaltToString(int c) {

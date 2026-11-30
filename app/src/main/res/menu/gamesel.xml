@@ -23,6 +23,12 @@
     <!-- "Mark Favorite", should appear as action button if possible -->
     <!-- android:icon="@drawable/ic_favorite_black_48dp" -->
     <item
+        android:id="@+id/action_import_story"
+        android:icon="@drawable/ic_folder_white_24dp"
+        android:title="@string/menu_import_story"
+        app:showAsAction="ifRoom" />
+
+    <item
         android:id="@+id/action_refresh"
         android:icon="@drawable/ic_refresh_white_24dp"
         android:title="@string/menu_refresh_db"

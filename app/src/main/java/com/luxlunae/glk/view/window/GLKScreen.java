@@ -19,14 +19,14 @@
  */
 package com.luxlunae.glk.view.window;
 
-import android.app.FragmentManager;
 import android.content.Context;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Message;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.fragment.app.FragmentManager;
 import android.util.AttributeSet;
 import android.util.SparseArray;
 import android.view.View;

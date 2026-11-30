@@ -31,6 +31,10 @@
 #include "glk.h"
 #include "glkstart.h"
 #include "gi_blorb.h"
+#include "fab_telemetry.h"
+
+extern void fab_reset_cached_telemetry(void);
+fab_read_mapper_state_fn fab_telemetry_reader = NULL;
 
 static glkunix_startup_t startdata;
 
@@ -203,6 +207,7 @@ extern jfieldID ban_os_line_wrap;
   MID(tadsban_start_html);
   MID(tadsban_end_html);
   MID(tadsban_goto);
+  MID(fab_update_mapper_telemetry);
   
 #undef MID
 
@@ -431,6 +436,7 @@ jint JNI_OnLoad(JavaVM* vm, void* reserved)
   MID(tadsban_start_html, (Lcom/luxlunae/glk/model/GLKModel;I)V,);
   MID(tadsban_end_html, (Lcom/luxlunae/glk/model/GLKModel;I)V,);
   MID(tadsban_goto, (Lcom/luxlunae/glk/model/GLKModel;III)V,);
+  MID(fab_update_mapper_telemetry, (Lcom/luxlunae/glk/model/GLKModel;IIIII[B[B[B)V,);
   #undef MID
 
   return JNI_VERSION_1_6;
@@ -460,6 +466,8 @@ JNIEXPORT void JNICALL Java_com_luxlunae_glk_controller_GLKController_freeByteBu
 }
 
 void cleanup() {
+  fab_telemetry_reader = NULL;
+  fab_reset_cached_telemetry();
   for (int i = 0; i < startdata.argc; i++) {
     free(startdata.argv[i]);
   }
@@ -531,20 +539,23 @@ JNIEXPORT jint JNICALL Java_com_luxlunae_glk_controller_GLKController_runTerp
  
   /* Get symbols */
   dlerror();
-  terp_main = dlsym(terp, "glk_main");
+  terp_main = (g_main)dlsym(terp, "glk_main");
   if ((error = dlerror())) {
    fprintf(stderr, "Couldn't find glk_main: %s\n", error);
    cleanup();
    return 5;
   }
-  terp_startup_code = dlsym(terp, "glkunix_startup_code");
+  terp_startup_code = (g_startup_code)dlsym(terp, "glkunix_startup_code");
   if ((error = dlerror())) {
    fprintf(stderr, "Couldn't find glkunix_startup_code: %s\n", error);
    cleanup();
    return 5;
   }
-  tads_find_resource = dlsym(terp, "tads_find_resource_fp");
+  tads_find_resource = (t_find_resource)dlsym(terp, "tads_find_resource_fp");
   dlerror();  /* don't worry at this stage if we can't find the tads function - we only need it for TADS games */
+  fab_telemetry_reader = (fab_read_mapper_state_fn)dlsym(terp, "fab_read_mapper_state");
+  dlerror();
+  fab_reset_cached_telemetry();
 
   /* Ensure the global environment variable is pointing to the terp thread */
   env = e;

@@ -26,9 +26,9 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.os.Build;
-import android.support.annotation.ColorInt;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
+import androidx.annotation.ColorInt;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import android.text.Layout;
 import android.text.Spannable;
 import android.text.SpannableStringBuilder;
@@ -581,5 +581,25 @@ public class GLKStyleSpan extends MetricAffectingSpan implements AlignmentSpan, 
     public void drawLeadingMargin(Canvas canvas, Paint paint, int i, int i1, int i2, int i3,
                                   int i4, CharSequence charSequence, int i5, int i6, boolean b, Layout layout) {
         // For now we do nothing
+    }
+
+    public boolean isBold() {
+        return (mStyle & Typeface.BOLD) != 0;
+    }
+
+    public boolean isItalic() {
+        return (mStyle & Typeface.ITALIC) != 0;
+    }
+
+    public float getTextSizePx() {
+        return mTextSizePX;
+    }
+
+    public int getFirstMarginPx() {
+        return mFirst;
+    }
+
+    public int getBaseMarginPx() {
+        return mBase;
     }
 }

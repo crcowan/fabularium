@@ -20,7 +20,6 @@
 package com.luxlunae.fabularium;
 
 import android.annotation.SuppressLint;
-import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Bundle;
@@ -33,11 +32,14 @@ import android.preference.PreferenceFragment;
 import android.preference.PreferenceGroup;
 import android.preference.PreferenceManager;
 import android.preference.SwitchPreference;
-import android.support.annotation.Nullable;
+import androidx.annotation.Nullable;
+import androidx.appcompat.app.AppCompatActivity;
+
+import com.luxlunae.fabularium.ui.ComposeActivityHosts;
 
 import java.util.Map;
 
-public class PreferencesActivity extends Activity {
+public class PreferencesActivity extends AppCompatActivity {
     public static final String KEY_PREF_BYTE_ORDER = "pref_byteOrder";
     public static final String KEY_PREF_DEFAULT_CHARSET = "pref_defCharset";
 
@@ -144,9 +146,7 @@ public class PreferencesActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getFragmentManager().beginTransaction()
-                .replace(android.R.id.content, new SettingsFragment())
-                .commit();
+        ComposeActivityHosts.attachSettingsContent(this);
     }
 
     public static ParcelableSharedPrefs getReadOnlyPrefs(Context c) {

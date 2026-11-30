@@ -20,8 +20,8 @@
 package com.luxlunae.glk.model.stream.window;
 
 import android.graphics.Paint;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import android.text.Layout.Alignment;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
@@ -58,11 +58,7 @@ public class GLKTextBufferM extends GLKTextWindowM {
     private static final String REPLACE_SINGLE_QUOTE = "$1" + String.valueOf((char) GLKConstants.RSQUOTE);
 
     // INPUT
-    public final StringBuilder mInput = new StringBuilder(); // for constructing mInput
     public final TextPaint mHighlightPaint = new TextPaint();
-    @Nullable
-    public ByteBuffer mInputBB; // the initial byte buffer to which we post final result
-    public boolean mIs32Bit;
     private int mHyperlinkValue = GLKConstants.NULL;
 
     // OUTPUT
@@ -75,6 +71,7 @@ public class GLKTextBufferM extends GLKTextWindowM {
     private State mHTMLState = null;
     private boolean mIsInHTMLMode = false;
     private boolean mShowCompletedInput = true;
+    public boolean mIsStatusBanner = false;
 
     private GLKTextBufferM(@NonNull GLKTextBufferBuilder builder) {
         super(builder);
@@ -134,19 +131,6 @@ public class GLKTextBufferM extends GLKTextWindowM {
     @Override
     public void requestLineEvent(@NonNull ByteBuffer buf, int initlen, boolean unicode) {
         super.requestLineEvent(buf, initlen, unicode);
-        if (mInputBB != null) {
-            GLKController.freeByteBuffer(mInputBB);
-            mInputBB = null;
-        }
-
-        mIs32Bit = unicode;
-        mInputBB = buf;
-
-        mInput.setLength(0);
-        mInputBB.limit(unicode ? initlen * 4 : initlen);
-        mInput.append(mCharsetMgr.getGLKString(mInputBB, unicode));
-        mInputBB.limit(mInputBB.capacity());
-        mInputBB.rewind();
 
         // update cursor to match current input style
         mWindowStyles[GLKConstants.style_Input].updateDrawState(mHighlightPaint);
@@ -155,24 +139,6 @@ public class GLKTextBufferM extends GLKTextWindowM {
     @Override
     public void cancelLineEvent(@Nullable GLKEvent event) {
         super.cancelLineEvent(event);
-        int len = mInput.length();
-        if (mInputBB != null) {
-            if (event != null && len > 0) {
-                // as this operation could be expensive, only do it if we need to
-                len = mCharsetMgr.putGLKString(mInput.toString(), mInputBB, mIs32Bit, false);
-            }
-            GLKController.freeByteBuffer(mInputBB);
-            mInputBB = null;
-        }
-        mInput.setLength(0);
-
-        if (event != null) {
-            // N.B. From GLK Spec:
-            // "The event pointed to by the event argument will be filled in as if the player had hit enter"
-            // "val2 will be 0 unless input was ended by a special terminator key, in which case val2 will
-            // be the keycode (one of the values passed to glk_set_terminators_line_event())"
-            event.lineEvent(getStreamId(), len, 0);
-        }
     }
 
     /**
@@ -349,13 +315,18 @@ public class GLKTextBufferM extends GLKTextWindowM {
         mOutputBuffer.setSpan(new ImageSpan(img, DynamicDrawableSpan.ALIGN_BOTTOM), len, len + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
     }
 
+    public boolean isInHTMLMode() {
+        return mIsInHTMLMode;
+    }
+
+    @NonNull
+    public GLKStyleSpan getCurrentStyle() {
+        return mCurrentStyle;
+    }
+
     @Override
     public void close() throws IOException {
         super.close();
-        if (mInputBB != null) {
-            GLKController.freeByteBuffer(mInputBB);
-            mInputBB = null;
-        }
     }
 
     @Override

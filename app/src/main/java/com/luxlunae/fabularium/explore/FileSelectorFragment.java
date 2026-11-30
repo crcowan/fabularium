@@ -25,15 +25,14 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.preference.PreferenceManager;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
-import android.support.v4.app.Fragment;
-import android.support.v4.app.FragmentActivity;
-import android.support.v4.content.ContextCompat;
-import android.support.v7.app.AlertDialog;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.fragment.app.Fragment;
+import androidx.fragment.app.FragmentActivity;
+import androidx.core.content.ContextCompat;
+import androidx.appcompat.app.AlertDialog;
 import android.text.InputType;
 import android.view.LayoutInflater;
 import android.view.Menu;
@@ -60,6 +59,7 @@ import com.luxlunae.fabularium.RunProgramService;
 import com.luxlunae.fabularium.TextEditorActivity;
 import com.luxlunae.fabularium.play.GameSelectorFragment;
 import com.luxlunae.fabularium.play.IFictionDbHelper;
+import com.luxlunae.fabularium.storage.FabulariumStorageManager;
 import com.luxlunae.glk.GLKConstants;
 
 import java.io.BufferedReader;
@@ -121,23 +121,18 @@ public class FileSelectorFragment extends Fragment
     private ArrayList<File> getMountPoints() {
         ArrayList<File> mountPoints = new ArrayList<>();
         Shortcut s;
-        s = new Shortcut(Environment.getExternalStorageDirectory().getAbsolutePath());
-        s.setDisplayText(getString(R.string.primary_storage));
-        mountPoints.add(s);
-        // mountPoints.add(Environment.getRootDirectory());
-        // mountPoints.add(Environment.getDataDirectory());
 
-        // From Android developer documentation:
-        //   getExternalFilesDirs:
-        //      "... Returns absolute paths to application-specific directories
-        //       on all shared/external storage devices where the application can
-        //       place persistent files it owns. These files are internal to the
-        //       application, and not typically visible to the user as media.
-        //
-        //       This is like getFilesDir() in that these files will be deleted
-        //       when the application is uninstalled..."
         Context c = getContext();
         if (c != null) {
+            try {
+                File appRoot = FabulariumStorageManager.getDefaultRootDir(c);
+                s = new Shortcut(appRoot.getAbsolutePath());
+                s.setDisplayText(getString(R.string.private_storage));
+                mountPoints.add(s);
+            } catch (IOException e) {
+                FabLogger.warn("Could not access internal app storage: " + e.getMessage());
+            }
+
             File[] externalStorageFiles = ContextCompat.getExternalFilesDirs(c, null);
             for (File f : externalStorageFiles) {
                 if (f != null && !mountPoints.contains(f)) {
@@ -620,164 +615,183 @@ public class FileSelectorFragment extends Fragment
             return true;
         }
 
-        switch (id) {
-            case R.id.action_delete: {
-                AlertDialog.Builder builder = new AlertDialog.Builder(act);
-                builder.setTitle(R.string.dialog_delete_file_title);
-                builder.setMessage("About to delete " + selected.size() + " item(s).");
-                builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialogInterface, int i) {
-                        if (selected.size() > 0 && !act.isFinishing() && act instanceof MainActivity) {
-                            Fragment f = ((MainActivity) act).getTab(POS_TAB_EXPLORE);
-                            if (f instanceof FileSelectorFragment) {
-                                File[] arr = new File[selected.size()];
-                                arr = selected.toArray(arr);
-                                AsyncProgressFragment frag = new AsyncProgressFragment();
-                                act.getSupportFragmentManager().beginTransaction().add(frag, "frag_deletefiles").commit();
-                                frag.deleteFiles(act.getResources(), (FileSelectorFragment) f, arr);
-                            }
+        if (id == R.id.action_delete) {
+            AlertDialog.Builder builder = new AlertDialog.Builder(act);
+            builder.setTitle(R.string.dialog_delete_file_title);
+            builder.setMessage("About to delete " + selected.size() + " item(s).");
+            builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialogInterface, int i) {
+                    if (selected.size() > 0 && !act.isFinishing() && act instanceof MainActivity) {
+                        Fragment f = ((MainActivity) act).getTab(POS_TAB_EXPLORE);
+                        if (f instanceof FileSelectorFragment) {
+                            File[] arr = new File[selected.size()];
+                            arr = selected.toArray(arr);
+                            AsyncProgressFragment frag = new AsyncProgressFragment();
+                            act.getSupportFragmentManager().beginTransaction().add(frag, "frag_deletefiles").commit();
+                            frag.deleteFiles(act.getResources(), (FileSelectorFragment) f, arr);
                         }
                     }
-                }).setNegativeButton(R.string.dialog_cancel, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialogInterface, int i) {
-                        // do nothing
-                    }
-                });
-                builder.setIcon(android.R.drawable.ic_dialog_alert);
-                builder.show();
-                return true;
-            }
-
-            case R.id.action_goToParent: {
-                onBackPressed();
-                return true;
-            }
-
-            case R.id.action_showStorage: {
-                loadMountPoints();
-                return true;
-            }
-
-            case R.id.action_showShortcuts: {
-                loadShortcuts();
-                return true;
-            }
-
-            case R.id.action_goToDir: {
-                AlertDialog.Builder builder = new AlertDialog.Builder(act);
-                final EditText input = new EditText(builder.getContext());
-                input.setInputType(InputType.TYPE_CLASS_TEXT);
-                builder.setTitle(R.string.dialog_goToFolder_title);
-                builder.setView(input);
-                builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        String folderName = input.getText().toString();
-                        if (!folderName.equals("")) {
-                            loadFileList(new File(folderName));
-                        }
-                    }
-                }).setNegativeButton(R.string.dialog_cancel, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        // do nothing
-                    }
-                });
-                builder.show();
-                return true;
-            }
-
-            case R.id.action_reloadMountPoints: {
-                mMountPoints = getMountPoints();
-                Toast.makeText(act, "Refreshed mount points.", Toast.LENGTH_SHORT).show();
-                return true;
-            }
-
-            case R.id.action_details: {
-                // TODO: make this interactive so user can set/unset read-only, etc.
-                if (selected.size() > 0) {
-                    StringBuilder sb = new StringBuilder();
-                    SimpleDateFormat formatter = new SimpleDateFormat("d MMM yyyy HH:mm:ss", Locale.US);
-                    File f = selected.get(0);
-                    sb.append("Name:       ").append(f.getName()).append("\n");
-                    if (f.isFile()) {
-                        sb.append("Size:       ").append((f.length() / 1024)).append("KB\n");
-                    }
-                    sb.append("Modified:   ").append(formatter.format(f.lastModified())).append("\n");
-                    sb.append("Readable:   ").append(f.canRead()).append("\n");
-                    sb.append("Writable:   ").append(f.canWrite()).append("\n");
-                    sb.append("Executable: ").append(f.canExecute()).append("\n");
-
-                    AlertDialog.Builder builder = new AlertDialog.Builder(act);
-                    builder.setTitle(R.string.dialog_file_properties_title);
-                    builder.setMessage(sb);
-                    builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
-                        @Override
-                        public void onClick(DialogInterface dialogInterface, int i) {
-                            // do nothing
-                        }
-                    });
-                    builder.show();
                 }
-                return true;
-            }
+            }).setNegativeButton(R.string.dialog_cancel, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialogInterface, int i) {
+                    // do nothing
+                }
+            });
+            builder.setIcon(android.R.drawable.ic_dialog_alert);
+            builder.show();
+            return true;
+        } else if (id == R.id.action_goToParent) {
+            onBackPressed();
+            return true;
+        } else if (id == R.id.action_showStorage) {
+            loadMountPoints();
+            return true;
+        } else if (id == R.id.action_showShortcuts) {
+            loadShortcuts();
+            return true;
+        } else if (id == R.id.action_goToDir) {
+            AlertDialog.Builder builder = new AlertDialog.Builder(act);
+            final EditText input = new EditText(builder.getContext());
+            input.setInputType(InputType.TYPE_CLASS_TEXT);
+            builder.setTitle(R.string.dialog_goToFolder_title);
+            builder.setView(input);
+            builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    String folderName = input.getText().toString();
+                    if (!folderName.equals("")) {
+                        loadFileList(new File(folderName));
+                    }
+                }
+            }).setNegativeButton(R.string.dialog_cancel, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    // do nothing
+                }
+            });
+            builder.show();
+            return true;
+        } else if (id == R.id.action_reloadMountPoints) {
+            mMountPoints = getMountPoints();
+            Toast.makeText(act, "Refreshed mount points.", Toast.LENGTH_SHORT).show();
+            return true;
+        } else if (id == R.id.action_details) {
+            // TODO: make this interactive so user can set/unset read-only, etc.
+            if (selected.size() > 0) {
+                StringBuilder sb = new StringBuilder();
+                SimpleDateFormat formatter = new SimpleDateFormat("d MMM yyyy HH:mm:ss", Locale.US);
+                File f = selected.get(0);
+                sb.append("Name:       ").append(f.getName()).append("\n");
+                if (f.isFile()) {
+                    sb.append("Size:       ").append((f.length() / 1024)).append("KB\n");
+                }
+                sb.append("Modified:   ").append(formatter.format(f.lastModified())).append("\n");
+                sb.append("Readable:   ").append(f.canRead()).append("\n");
+                sb.append("Writable:   ").append(f.canWrite()).append("\n");
+                sb.append("Executable: ").append(f.canExecute()).append("\n");
 
-            case R.id.action_newdir: {
                 AlertDialog.Builder builder = new AlertDialog.Builder(act);
-                final EditText input = new EditText(builder.getContext());
-                input.setInputType(InputType.TYPE_CLASS_TEXT);
-                builder.setTitle(R.string.dialog_create_new_folder_title);
-                builder.setView(input);
+                builder.setTitle(R.string.dialog_file_properties_title);
+                builder.setMessage(sb);
                 builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
                     @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        String name = input.getText().toString();
-                        if (!name.equals("") && !act.isFinishing()) {
-                            File newdir = new File(mWorkingDir, name);
-                            if (!newdir.mkdir()) {
-                                Toast.makeText(act, "Could not create new directory here.", Toast.LENGTH_LONG).show();
-                                return;
-                            }
-                            if (mWorkingDir != null) {
-                                loadFileList(mWorkingDir);
-                            }
-                        }
-                    }
-                }).setNegativeButton(R.string.dialog_cancel, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
+                    public void onClick(DialogInterface dialogInterface, int i) {
                         // do nothing
                     }
                 });
                 builder.show();
-                return true;
             }
-
-            case R.id.action_newfile: {
-                AlertDialog.Builder builder = new AlertDialog.Builder(act);
-                final EditText input = new EditText(builder.getContext());
-                input.setInputType(InputType.TYPE_CLASS_TEXT);
-                builder.setTitle(R.string.dialog_create_new_file_title);
-                builder.setView(input);
-                builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        String name = input.getText().toString();
-                        if (!name.equals("") && !act.isFinishing()) {
-                            File newdir = new File(mWorkingDir, name);
-                            try {
-                                if (!newdir.createNewFile()) {
-                                    Toast.makeText(act, "Could not create new file here.", Toast.LENGTH_LONG).show();
-                                    return;
-                                }
-                            } catch (IOException e) {
+            return true;
+        } else if (id == R.id.action_newdir) {
+            AlertDialog.Builder builder = new AlertDialog.Builder(act);
+            final EditText input = new EditText(builder.getContext());
+            input.setInputType(InputType.TYPE_CLASS_TEXT);
+            builder.setTitle(R.string.dialog_create_new_folder_title);
+            builder.setView(input);
+            builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    String name = input.getText().toString();
+                    if (!name.equals("") && !act.isFinishing()) {
+                        File newdir = new File(mWorkingDir, name);
+                        if (!newdir.mkdir()) {
+                            Toast.makeText(act, "Could not create new directory here.", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        if (mWorkingDir != null) {
+                            loadFileList(mWorkingDir);
+                        }
+                    }
+                }
+            }).setNegativeButton(R.string.dialog_cancel, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    // do nothing
+                }
+            });
+            builder.show();
+            return true;
+        } else if (id == R.id.action_newfile) {
+            AlertDialog.Builder builder = new AlertDialog.Builder(act);
+            final EditText input = new EditText(builder.getContext());
+            input.setInputType(InputType.TYPE_CLASS_TEXT);
+            builder.setTitle(R.string.dialog_create_new_file_title);
+            builder.setView(input);
+            builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    String name = input.getText().toString();
+                    if (!name.equals("") && !act.isFinishing()) {
+                        File newdir = new File(mWorkingDir, name);
+                        try {
+                            if (!newdir.createNewFile()) {
                                 Toast.makeText(act, "Could not create new file here.", Toast.LENGTH_LONG).show();
                                 return;
                             }
-                            if (mWorkingDir != null) {
-                                loadFileList(mWorkingDir);
+                        } catch (IOException e) {
+                            Toast.makeText(act, "Could not create new file here.", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        if (mWorkingDir != null) {
+                            loadFileList(mWorkingDir);
+                        }
+                    }
+                }
+            }).setNegativeButton(R.string.dialog_cancel, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    // do nothing
+                }
+            });
+            builder.show();
+            return true;
+        } else if (id == R.id.action_rename) {
+            if (selected.size() > 0) {
+                final File f = selected.get(0);
+                AlertDialog.Builder builder = new AlertDialog.Builder(act);
+                final EditText input = new EditText(builder.getContext());
+                input.setInputType(InputType.TYPE_CLASS_TEXT);
+                input.setText(f.getName());
+                builder.setTitle(R.string.dialog_rename_file_title);
+                builder.setView(input);
+                builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        String name = input.getText().toString();
+                        if (!name.equals("") && !act.isFinishing() && act instanceof MainActivity) {
+                            ArrayList<File> files = new ArrayList<>();
+                            files.add(f);
+                            files.add(new File(mWorkingDir, name));
+
+                            Fragment f = ((MainActivity) act).getTab(POS_TAB_EXPLORE);
+                            if (f instanceof FileSelectorFragment && files.size() > 0) {
+                                File[] arr = new File[files.size()];
+                                arr = files.toArray(arr);
+                                AsyncProgressFragment frag = new AsyncProgressFragment();
+                                act.getSupportFragmentManager().beginTransaction().add(frag, "frag_movefiles").commit();
+                                frag.renameFiles(act.getResources(), (FileSelectorFragment) f, arr);
                             }
                         }
                     }
@@ -788,185 +802,133 @@ public class FileSelectorFragment extends Fragment
                     }
                 });
                 builder.show();
-                return true;
             }
-
-            case R.id.action_rename: {
-                if (selected.size() > 0) {
-                    final File f = selected.get(0);
-                    AlertDialog.Builder builder = new AlertDialog.Builder(act);
-                    final EditText input = new EditText(builder.getContext());
-                    input.setInputType(InputType.TYPE_CLASS_TEXT);
-                    input.setText(f.getName());
-                    builder.setTitle(R.string.dialog_rename_file_title);
-                    builder.setView(input);
-                    builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
-                        @Override
-                        public void onClick(DialogInterface dialog, int which) {
-                            String name = input.getText().toString();
-                            if (!name.equals("") && !act.isFinishing() && act instanceof MainActivity) {
-                                ArrayList<File> files = new ArrayList<>();
-                                files.add(f);
-                                files.add(new File(mWorkingDir, name));
-
-                                Fragment f = ((MainActivity) act).getTab(POS_TAB_EXPLORE);
-                                if (f instanceof FileSelectorFragment && files.size() > 0) {
-                                    File[] arr = new File[files.size()];
-                                    arr = files.toArray(arr);
-                                    AsyncProgressFragment frag = new AsyncProgressFragment();
-                                    act.getSupportFragmentManager().beginTransaction().add(frag, "frag_movefiles").commit();
-                                    frag.renameFiles(act.getResources(), (FileSelectorFragment) f, arr);
-                                }
-                            }
+            return true;
+        } else if (id == R.id.action_move || id == R.id.action_copy) {
+            mSrcFiles = new ArrayList<>(selected);
+            mAdapter.toggleCheckBoxes(false);
+            if (act instanceof MainActivity) {
+                ((MainActivity) act).setToolbarMode(id == R.id.action_move ?
+                        MainActivity.TOOLBAR_MODE.MOVE_FILES : MainActivity.TOOLBAR_MODE.COPY_FILES);
+            }
+            return true;
+        } else if (id == R.id.action_addAuto) {
+            SharedPreferences sharedPref = PreferenceManager.getDefaultSharedPreferences(getContext());
+            boolean copyFile = sharedPref.getBoolean(PreferencesActivity.KEY_PREF_COPY_GAME_FILE_ON_INSTALL, true);
+            ArrayList<File> files = new ArrayList<>();
+            File dest;
+            for (File src : selected) {
+                if (copyFile || (src instanceof ZipShortcut)) {
+                    if (src instanceof ZipShortcut) {
+                        try {
+                            ZipShortcut src2 = (ZipShortcut) src;
+                            src = ((ZipShortcut) src).extractToTempFile(act, false);
+                            dest = new File(GLKConstants.getDir(act, GLKConstants.SUBDIR.GAME), src2.getName());
+                        } catch (IOException e) {
+                            Toast.makeText(act,
+                                    "Can't extract temporary file '" +
+                                            src.getAbsolutePath() + "': " + e.getMessage(),
+                                    Toast.LENGTH_LONG).show();
+                            return true;
                         }
-                    }).setNegativeButton(R.string.dialog_cancel, new DialogInterface.OnClickListener() {
-                        @Override
-                        public void onClick(DialogInterface dialog, int which) {
-                            // do nothing
+                    } else {
+                        try {
+                            dest = new File(GLKConstants.getDir(act, GLKConstants.SUBDIR.GAME), src.getName());
+                        } catch (IOException e) {
+                            Toast.makeText(act,
+                                    "Can't access game directory. Check you have enabled file read / write permissions. Also check that, if you have overridden the default paths in your settings, Fabularium has read/write access to your specified path.",
+                                    Toast.LENGTH_LONG).show();
+                            return true;
                         }
-                    });
-                    builder.show();
+                    }
+                    files.add(src);
+                    files.add(dest);
+                } else {
+                    IFictionDbHelper.addGameMetaData(act, src, mDbHelper, ByteBuffer.allocateDirect(2000000), this);
                 }
-                return true;
             }
 
-            case R.id.action_move:
-            case R.id.action_copy: {
-                mSrcFiles = new ArrayList<>(selected);
-                mAdapter.toggleCheckBoxes(false);
-                if (act instanceof MainActivity) {
-                    ((MainActivity) act).setToolbarMode(id == R.id.action_move ?
-                            MainActivity.TOOLBAR_MODE.MOVE_FILES : MainActivity.TOOLBAR_MODE.COPY_FILES);
-                }
-                return true;
+            if (copyFile && files.size() > 0) {
+                File[] arr = new File[files.size()];
+                arr = files.toArray(arr);
+                AsyncProgressFragment frag = new AsyncProgressFragment();
+                act.getSupportFragmentManager().beginTransaction().add(frag, "frag_copyfiles").commit();
+                frag.copyFiles(act.getResources(), AUTO_COPY_TAG, this, arr);
             }
-
-            case R.id.action_addAuto: {
-                SharedPreferences sharedPref = PreferenceManager.getDefaultSharedPreferences(getContext());
-                boolean copyFile = sharedPref.getBoolean(PreferencesActivity.KEY_PREF_COPY_GAME_FILE_ON_INSTALL, true);
-                ArrayList<File> files = new ArrayList<>();
-                File dest;
-                for (File src : selected) {
-                    if (copyFile || (src instanceof ZipShortcut)) {
-                        if (src instanceof ZipShortcut) {
-                            try {
-                                ZipShortcut src2 = (ZipShortcut) src;
-                                src = ((ZipShortcut) src).extractToTempFile(act, false);
-                                dest = new File(GLKConstants.getDir(act, GLKConstants.SUBDIR.GAME), src2.getName());
-                            } catch (IOException e) {
-                                Toast.makeText(act,
-                                        "Can't extract temporary file '" +
-                                                src.getAbsolutePath() + "': " + e.getMessage(),
-                                        Toast.LENGTH_LONG).show();
-                                return true;
-                            }
-                        } else {
-                            try {
-                                dest = new File(GLKConstants.getDir(act, GLKConstants.SUBDIR.GAME), src.getName());
-                            } catch (IOException e) {
-                                Toast.makeText(act,
-                                        "Can't access game directory. Check you have enabled file read / write permissions. Also check that, if you have overridden the default paths in your settings, Fabularium has read/write access to your specified path.",
-                                        Toast.LENGTH_LONG).show();
-                                return true;
-                            }
+            return true;
+        } else if (id == R.id.action_addManual) {
+            SharedPreferences sharedPref = PreferenceManager.getDefaultSharedPreferences(getContext());
+            boolean copyFile = sharedPref.getBoolean(PreferencesActivity.KEY_PREF_COPY_GAME_FILE_ON_INSTALL, true);
+            ArrayList<File> files = new ArrayList<>();
+            File dest;
+            for (File src : selected) {
+                if (copyFile || (src instanceof ZipShortcut)) {
+                    if (src instanceof ZipShortcut) {
+                        try {
+                            ZipShortcut src2 = (ZipShortcut) src;
+                            src = ((ZipShortcut) src).extractToTempFile(act, false);
+                            dest = new File(GLKConstants.getDir(act, GLKConstants.SUBDIR.GAME), src2.getName());
+                        } catch (IOException e) {
+                            Toast.makeText(act,
+                                    "Can't extract temporary file '" +
+                                            src.getAbsolutePath() + "': " + e.getMessage(),
+                                    Toast.LENGTH_LONG).show();
+                            return true;
                         }
+                    } else {
+                        try {
+                            dest = new File(GLKConstants.getDir(act, GLKConstants.SUBDIR.GAME), src.getName());
+                        } catch (IOException e) {
+                            Toast.makeText(act,
+                                    "Can't access game directory. Check you have enabled file read / write permissions. Also check that, if you have overridden the default paths in your settings, Fabularium has read/write access to your specified path.",
+                                    Toast.LENGTH_LONG).show();
+                            return true;
+                        }
+                    }
+                    files.add(src);
+                    files.add(dest);
+                } else {
+                    IFictionDbHelper.addGameMetaDataManually(src, this);
+                }
+            }
+
+            if (copyFile && files.size() > 0) {
+                File[] arr = new File[files.size()];
+                arr = files.toArray(arr);
+                AsyncProgressFragment frag = new AsyncProgressFragment();
+                act.getSupportFragmentManager().beginTransaction().add(frag, "frag_copyfiles").commit();
+                frag.copyFiles(act.getResources(), MANUAL_COPY_TAG, this, arr);
+            }
+            return true;
+        } else if (id == R.id.action_uncompress) {
+            ArrayList<File> files = new ArrayList<>();
+            if (selected.size() > 0) {
+                // Extract to the same directory as the first
+                // source file.
+                File src1 = selected.get(0);
+                if (src1.isFile()) {
+                    File dest = src1.getParentFile();
+                    for (File src : selected) {
                         files.add(src);
                         files.add(dest);
-                    } else {
-                        IFictionDbHelper.addGameMetaData(act, src, mDbHelper, ByteBuffer.allocateDirect(2000000), this);
                     }
-                }
-
-                if (copyFile && files.size() > 0) {
                     File[] arr = new File[files.size()];
                     arr = files.toArray(arr);
                     AsyncProgressFragment frag = new AsyncProgressFragment();
-                    act.getSupportFragmentManager().beginTransaction().add(frag, "frag_copyfiles").commit();
-                    frag.copyFiles(act.getResources(), AUTO_COPY_TAG, this, arr);
+                    act.getSupportFragmentManager().beginTransaction().add(frag, "frag_unzipfiles").commit();
+                    frag.unzipFiles(act.getResources(), this, arr);
                 }
-                return true;
             }
-
-            case R.id.action_addManual: {
-                SharedPreferences sharedPref = PreferenceManager.getDefaultSharedPreferences(getContext());
-                boolean copyFile = sharedPref.getBoolean(PreferencesActivity.KEY_PREF_COPY_GAME_FILE_ON_INSTALL, true);
-                ArrayList<File> files = new ArrayList<>();
-                File dest;
-                for (File src : selected) {
-                    if (copyFile || (src instanceof ZipShortcut)) {
-                        if (src instanceof ZipShortcut) {
-                            try {
-                                ZipShortcut src2 = (ZipShortcut) src;
-                                src = ((ZipShortcut) src).extractToTempFile(act, false);
-                                dest = new File(GLKConstants.getDir(act, GLKConstants.SUBDIR.GAME), src2.getName());
-                            } catch (IOException e) {
-                                Toast.makeText(act,
-                                        "Can't extract temporary file '" +
-                                                src.getAbsolutePath() + "': " + e.getMessage(),
-                                        Toast.LENGTH_LONG).show();
-                                return true;
-                            }
-                        } else {
-                            try {
-                                dest = new File(GLKConstants.getDir(act, GLKConstants.SUBDIR.GAME), src.getName());
-                            } catch (IOException e) {
-                                Toast.makeText(act,
-                                        "Can't access game directory. Check you have enabled file read / write permissions. Also check that, if you have overridden the default paths in your settings, Fabularium has read/write access to your specified path.",
-                                        Toast.LENGTH_LONG).show();
-                                return true;
-                            }
-                        }
-                        files.add(src);
-                        files.add(dest);
-                    } else {
-                        IFictionDbHelper.addGameMetaDataManually(src, this);
-                    }
-                }
-
-                if (copyFile && files.size() > 0) {
-                    File[] arr = new File[files.size()];
-                    arr = files.toArray(arr);
-                    AsyncProgressFragment frag = new AsyncProgressFragment();
-                    act.getSupportFragmentManager().beginTransaction().add(frag, "frag_copyfiles").commit();
-                    frag.copyFiles(act.getResources(), MANUAL_COPY_TAG, this, arr);
-                }
-                return true;
+            return true;
+        } else if (id == R.id.action_agt2agx) {
+            for (File f : selected) {
+                performActionOnFile(id, f);
             }
-
-            case R.id.action_uncompress: {
-                ArrayList<File> files = new ArrayList<>();
-                if (selected.size() > 0) {
-                    // Extract to the same directory as the first
-                    // source file.
-                    File src1 = selected.get(0);
-                    if (src1.isFile()) {
-                        File dest = src1.getParentFile();
-                        for (File src : selected) {
-                            files.add(src);
-                            files.add(dest);
-                        }
-                        File[] arr = new File[files.size()];
-                        arr = files.toArray(arr);
-                        AsyncProgressFragment frag = new AsyncProgressFragment();
-                        act.getSupportFragmentManager().beginTransaction().add(frag, "frag_unzipfiles").commit();
-                        frag.unzipFiles(act.getResources(), this, arr);
-                    }
-                }
-                return true;
-            }
-
-            case R.id.action_agt2agx: {
-                for (File f : selected) {
-                    performActionOnFile(id, f);
-                }
-                return true;
-            }
-
-            default: {
-                // If we got here, the user's action was not recognized.
-                // Invoke the superclass to handle it.
-                return super.onOptionsItemSelected(item);
-            }
+            return true;
+        } else {
+            // If we got here, the user's action was not recognized.
+            // Invoke the superclass to handle it.
+            return super.onOptionsItemSelected(item);
         }
     }
 
@@ -1467,27 +1429,23 @@ public class FileSelectorFragment extends Fragment
 
         // Ok, we have a valid file
         String args = null;
-        switch (actionID) {
-            case R.id.action_agt2agx: {
-                // try to convert to AGX
-                String[] split = f.getName().split("\\.");
-                String path = f.getAbsolutePath();
-                if (split.length > 1) {
-                    // we only attempt to process if the file has an extension
-                    String ext = split[1];
-                    String path2 = path.substring(0, path.length() - ext.length() - 1);
-                    args = "agt2agx " + path2;
-                } else {
-                    Toast.makeText(act,
-                            "That doesn't seem to be an AGT file - no extension.",
-                            Toast.LENGTH_LONG).show();
-                }
-                break;
+        if (actionID == R.id.action_agt2agx) {
+            // try to convert to AGX
+            String[] split = f.getName().split("\\.");
+            String path = f.getAbsolutePath();
+            if (split.length > 1) {
+                // we only attempt to process if the file has an extension
+                String ext = split[1];
+                String path2 = path.substring(0, path.length() - ext.length() - 1);
+                args = "agt2agx " + path2;
+            } else {
+                Toast.makeText(act,
+                        "That doesn't seem to be an AGT file - no extension.",
+                        Toast.LENGTH_LONG).show();
             }
-
-            default:
-                FabLogger.warn("FileSelector: performActionOnFile: didn't recognise the dialogID.");
-                return;
+        } else {
+            FabLogger.warn("FileSelector: performActionOnFile: didn't recognise the dialogID.");
+            return;
         }
 
         if (args != null) {

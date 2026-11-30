@@ -21,8 +21,8 @@
 package com.luxlunae.glk.view.window;
 
 import android.content.Context;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -78,6 +78,14 @@ public class GLKFileListAdapter extends BaseAdapter {
         TextView tv2 = view.findViewById(R.id.tvGlkFileDetails);
         tv2.setText(f.mTimeStampText);
 
+
+        ImageButton exportBtn = view.findViewById(R.id.GlkFileExport);
+        exportBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ((ListView) parent).performItemClick(v, position, 0);
+            }
+        });
 
         ImageButton rename = view.findViewById(R.id.GlkFileRename);
         rename.setOnClickListener(new View.OnClickListener() {

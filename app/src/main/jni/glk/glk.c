@@ -50,6 +50,9 @@
 #include <android/log.h>
 
 #include "glk.h"
+#include "fab_telemetry.h"
+
+extern fab_read_mapper_state_fn fab_telemetry_reader;
 
 /* Below global variables are all set dynamically when
  * the startup code is called in glkstart.c */
@@ -222,8 +225,85 @@ jfieldID ban_os_line_wrap;
   MID(tadsban_start_html);
   MID(tadsban_end_html);
   MID(tadsban_goto);
+  MID(fab_update_mapper_telemetry);
 
 #undef MID
+
+static FabMapperTelemetry fab_last_telemetry;
+static int fab_has_last_telemetry = 0;
+
+void fab_reset_cached_telemetry(void) {
+  memset(&fab_last_telemetry, 0, sizeof(fab_last_telemetry));
+  fab_has_last_telemetry = 0;
+}
+
+static jbyteArray fab_cstr_to_byte_array(const char *s, size_t max_len) {
+  if (s == NULL || s[0] == '\0' || env == NULL) return NULL;
+  size_t len = strnlen(s, max_len);
+  if (len == 0) return NULL;
+  jbyteArray arr = (*env)->NewByteArray(env, (jsize)len);
+  if (arr != NULL) {
+    (*env)->SetByteArrayRegion(env, arr, 0, (jsize)len, (const jbyte *)s);
+  }
+  return arr;
+}
+
+static void fab_poll_and_push_telemetry(void) {
+  if (env == NULL || GLKModel_obj == NULL || GLKController_class == NULL ||
+      m_fab_update_mapper_telemetry == NULL || fab_telemetry_reader == NULL) {
+    return;
+  }
+
+  FabMapperTelemetry cur;
+  memset(&cur, 0, sizeof(cur));
+  cur.struct_size = (uint32_t)sizeof(cur);
+  cur.room_id = -1;
+
+  if (fab_telemetry_reader(&cur) == 0) {
+    return;
+  }
+
+  cur.room_key[FAB_TELEMETRY_ROOM_KEY_MAX - 1] = '\0';
+  cur.room_name[FAB_TELEMETRY_ROOM_NAME_MAX - 1] = '\0';
+  cur.exits_hint[FAB_TELEMETRY_EXITS_MAX - 1] = '\0';
+
+  if (fab_has_last_telemetry &&
+      cur.capabilities == fab_last_telemetry.capabilities &&
+      cur.restart_epoch == fab_last_telemetry.restart_epoch &&
+      cur.restore_epoch == fab_last_telemetry.restore_epoch &&
+      cur.undo_epoch == fab_last_telemetry.undo_epoch &&
+      cur.room_id == fab_last_telemetry.room_id &&
+      strcmp(cur.room_key, fab_last_telemetry.room_key) == 0 &&
+      strcmp(cur.room_name, fab_last_telemetry.room_name) == 0 &&
+      strcmp(cur.exits_hint, fab_last_telemetry.exits_hint) == 0) {
+    return;
+  }
+
+  fab_last_telemetry = cur;
+  fab_has_last_telemetry = 1;
+
+  jbyteArray jKey = fab_cstr_to_byte_array(cur.room_key, FAB_TELEMETRY_ROOM_KEY_MAX - 1);
+  jbyteArray jName = fab_cstr_to_byte_array(cur.room_name, FAB_TELEMETRY_ROOM_NAME_MAX - 1);
+  jbyteArray jExits = fab_cstr_to_byte_array(cur.exits_hint, FAB_TELEMETRY_EXITS_MAX - 1);
+
+  (*env)->CallStaticVoidMethod(
+      env,
+      GLKController_class,
+      m_fab_update_mapper_telemetry,
+      GLKModel_obj,
+      (jint)cur.capabilities,
+      (jint)cur.restart_epoch,
+      (jint)cur.restore_epoch,
+      (jint)cur.undo_epoch,
+      (jint)cur.room_id,
+      jKey,
+      jName,
+      jExits);
+
+  if (jKey != NULL) (*env)->DeleteLocalRef(env, jKey);
+  if (jName != NULL) (*env)->DeleteLocalRef(env, jName);
+  if (jExits != NULL) (*env)->DeleteLocalRef(env, jExits);
+}
 
 /*****************************************************************************/
 /* HELPER FUNCTIONS, TO SHOW FATAL ERRORS AND MANAGE LONG-LIVED BYTE BUFFERS */
@@ -362,6 +442,7 @@ void glk_exit(void) {
   #ifdef JNI_DEBUG
     __android_log_write(ANDROID_LOG_INFO, "glk.c", "glk_exit");
   #endif
+  fab_poll_and_push_telemetry();
   (*env)->CallStaticVoidMethod(env, GLKController_class, m_glk_exit, GLKModel_obj);
   longjmp(term_buf, 1);
 }
@@ -1060,6 +1141,7 @@ void glk_select(event_t *event) {
   #ifdef JNI_DEBUG
     __android_log_write(ANDROID_LOG_INFO, "glk.c", "glk_select");
   #endif
+  fab_poll_and_push_telemetry();
   (*env)->CallStaticVoidMethod(env, GLKController_class, m_glk_select, GLKModel_obj,
                                  GLKEvent_obj);
 
@@ -2131,7 +2213,7 @@ void fab_set_html_mode(int on) {
                                  on ? JNI_TRUE : JNI_FALSE);
 }
 
-void fab_new_html_page(int mainwin) {
+void fab_new_html_page(winid_t mainwin) {
   #ifdef JNI_DEBUG
     __android_log_write(ANDROID_LOG_INFO, "glk.c", "fab_new_html_page");  
   #endif
@@ -2149,6 +2231,7 @@ int tads_get_input(unsigned char *buf, size_t len, int initlen, winid_t mainwin,
 
   jint ret;
 
+  fab_poll_and_push_telemetry();
   /* Make a temporary byte array for the Java call */
   jbyteArray arr = (*env)->NewByteArray(env, len);
   if (arr != NULL) {

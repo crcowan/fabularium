@@ -26,13 +26,13 @@ import android.database.sqlite.SQLiteDatabase;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
-import android.support.v4.app.Fragment;
-import android.support.v4.app.FragmentActivity;
-import android.support.v4.app.LoaderManager;
-import android.support.v4.content.CursorLoader;
-import android.support.v4.content.Loader;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.fragment.app.Fragment;
+import androidx.fragment.app.FragmentActivity;
+import androidx.loader.app.LoaderManager;
+import androidx.loader.content.CursorLoader;
+import androidx.loader.content.Loader;
 import android.util.DisplayMetrics;
 import android.view.LayoutInflater;
 import android.view.Menu;
@@ -245,39 +245,33 @@ public class ProjectSelectorFragment extends Fragment
             return false;
         }
 
-        switch (item.getItemId()) {
-            case R.id.projaction_refresh: {
-                // Refresh the database
-                AsyncProgressFragment frag = new AsyncProgressFragment();
-                act.getSupportFragmentManager().beginTransaction().add(frag, DB_REFRESH_TAG).commit();
-                try {
-                    File projectsDir = new File(GLKConstants.getDir(act, GLKConstants.SUBDIR.PROJECTS));
-                    frag.refreshDatabase(act.getResources(), act, mDbHelper, projectsDir, this);
-                } catch (@NonNull IOException | SecurityException e) {
-                    FabLogger.error("  => Could not access projects directory. Please check you have granted file read/write permissions and try again. If you have overridden the default paths in your settings, also check that Fabularium has read/write access to that path.");
-                }
-                return true;
+        int id = item.getItemId();
+        if (id == R.id.projaction_refresh) {
+            // Refresh the database
+            AsyncProgressFragment frag = new AsyncProgressFragment();
+            act.getSupportFragmentManager().beginTransaction().add(frag, DB_REFRESH_TAG).commit();
+            try {
+                File projectsDir = new File(GLKConstants.getDir(act, GLKConstants.SUBDIR.PROJECTS));
+                frag.refreshDatabase(act.getResources(), act, mDbHelper, projectsDir, this);
+            } catch (@NonNull IOException | SecurityException e) {
+                FabLogger.error("  => Could not access projects directory. Please check you have granted file read/write permissions and try again. If you have overridden the default paths in your settings, also check that Fabularium has read/write access to that path.");
             }
-
-            case R.id.projaction_licenses: {
-                // Show information about the other components
-                UrlDialogFragment dialog = UrlDialogFragment.newInstance();
-                dialog.setUrl(getString(R.string.html_licences_path_EN)).setTitle(getString(R.string.dialog_licences_title));
-                dialog.show(act.getSupportFragmentManager(), URL_DIALOG_TAG);
-                return true;
-            }
-
-            case R.id.projaction_help: {
-                UrlDialogFragment dialog = UrlDialogFragment.newInstance();
-                dialog.setUrl(getString(R.string.html_help_path_EN)).setTitle(getString(R.string.dialog_help_title));
-                dialog.show(act.getSupportFragmentManager(), URL_DIALOG_TAG);
-                return true;
-            }
-
-            default:
-                // If we got here, the user's action was not recognized.
-                // Invoke the superclass to handle it.
-                return super.onOptionsItemSelected(item);
+            return true;
+        } else if (id == R.id.projaction_licenses) {
+            // Show information about the other components
+            UrlDialogFragment dialog = UrlDialogFragment.newInstance();
+            dialog.setUrl(getString(R.string.html_licences_path_EN)).setTitle(getString(R.string.dialog_licences_title));
+            dialog.show(act.getSupportFragmentManager(), URL_DIALOG_TAG);
+            return true;
+        } else if (id == R.id.projaction_help) {
+            UrlDialogFragment dialog = UrlDialogFragment.newInstance();
+            dialog.setUrl(getString(R.string.html_help_path_EN)).setTitle(getString(R.string.dialog_help_title));
+            dialog.show(act.getSupportFragmentManager(), URL_DIALOG_TAG);
+            return true;
+        } else {
+            // If we got here, the user's action was not recognized.
+            // Invoke the superclass to handle it.
+            return super.onOptionsItemSelected(item);
         }
     }
 

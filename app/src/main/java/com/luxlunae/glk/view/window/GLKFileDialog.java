@@ -22,22 +22,27 @@ package com.luxlunae.glk.view.window;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.Dialog;
-import android.app.DialogFragment;
 import android.content.DialogInterface;
 import android.os.Bundle;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
-import android.support.v7.app.AlertDialog;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.appcompat.app.AlertDialog;
+import androidx.fragment.app.DialogFragment;
 import android.text.InputType;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.widget.AdapterView;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ListView;
 import android.widget.Toast;
 
 import com.luxlunae.fabularium.FabLogger;
 import com.luxlunae.fabularium.R;
+import com.luxlunae.fabularium.storage.FabulariumStorageCompat;
+import com.luxlunae.fabularium.storage.FabulariumStorageManager;
 import com.luxlunae.glk.GLKConstants;
 import com.luxlunae.glk.GLKLogger;
 import com.luxlunae.glk.model.GLKModel;
@@ -82,6 +87,95 @@ public class GLKFileDialog extends DialogFragment {
 
     @Nullable
     private GLKFileListAdapter mAdapter;
+    @Nullable
+    private File mPendingExportFile;
+    @Nullable
+    private ArrayList<LIST_ITEM> mItems;
+    private String mActiveExt = "";
+
+    private final ActivityResultLauncher<String[]> mImportSafLauncher =
+            registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
+                Activity act = getActivity();
+                if (uri == null || act == null || act.isFinishing() || mModel == null || mModel.mGameDataPath == null) {
+                    return;
+                }
+                File targetDir = new File(mModel.mGameDataPath);
+                FabulariumStorageCompat.stageSaveAsync(
+                        this,
+                        act,
+                        targetDir,
+                        mType,
+                        uri,
+                        null,
+                        new FabulariumStorageCompat.SaveImportCallback() {
+                            @Override
+                            public void onSuccess(@NonNull File stagedFile) {
+                                if (!isAdded() || act.isFinishing()) {
+                                    return;
+                                }
+                                if (mItems != null && mAdapter != null) {
+                                    mItems.add(0, new LIST_ITEM(stagedFile, mActiveExt.length()));
+                                    Collections.sort(mItems);
+                                    mAdapter.notifyDataSetChanged();
+                                }
+                                Toast.makeText(act, "Imported " + stagedFile.getName(), Toast.LENGTH_SHORT).show();
+                            }
+
+                            @Override
+                            public void onError(@NonNull Throwable error) {
+                                if (!isAdded() || act.isFinishing()) {
+                                    return;
+                                }
+                                Toast.makeText(act, "Import failed: " + error.getMessage(), Toast.LENGTH_LONG).show();
+                            }
+                        }
+                );
+            });
+
+    private final ActivityResultLauncher<String> mExportSafLauncher =
+            registerForActivityResult(new ActivityResultContracts.CreateDocument("*/*"), destUri -> {
+                Activity act = getActivity();
+                File src = mPendingExportFile;
+                mPendingExportFile = null;
+                if (destUri == null || src == null || act == null || act.isFinishing()) {
+                    return;
+                }
+                FabulariumStorageCompat.exportFileAsync(
+                        this,
+                        act,
+                        src,
+                        destUri,
+                        new FabulariumStorageCompat.SaveExportCallback() {
+                            @Override
+                            public void onSuccess() {
+                                if (!isAdded() || act.isFinishing()) {
+                                    return;
+                                }
+                                Toast.makeText(act, "Exported " + src.getName(), Toast.LENGTH_SHORT).show();
+                            }
+
+                            @Override
+                            public void onError(@NonNull Throwable error) {
+                                if (!isAdded() || act.isFinishing()) {
+                                    return;
+                                }
+                                Toast.makeText(act, "Export failed: " + error.getMessage(), Toast.LENGTH_LONG).show();
+                            }
+                        }
+                );
+            });
+
+    @Override
+    public void onStart() {
+        super.onStart();
+        Dialog d = getDialog();
+        if (d instanceof AlertDialog) {
+            Button importBtn = ((AlertDialog) d).getButton(DialogInterface.BUTTON_NEUTRAL);
+            if (importBtn != null) {
+                importBtn.setOnClickListener(v -> mImportSafLauncher.launch(new String[]{"*/*"}));
+            }
+        }
+    }
 
     /**
      * This method will be invoked when the dialog is dismissed.
@@ -193,113 +287,101 @@ public class GLKFileDialog extends DialogFragment {
         }
 
         // Find the next available file name
-        int nNextFreeSlot = 0;
-        String tmpName;
-        File file;
-        do {
-            nNextFreeSlot++;
-            tmpName = nNextFreeSlot + ext;
-            file = new File(dir, tmpName);
-        } while (file.exists());
+        final String newName = FabulariumStorageManager.findNextFreeSaveSlot(f, ext);
+        mItems = tmp;
+        mActiveExt = ext;
 
-        final String newName = tmpName;
+        Collections.sort(tmp);
 
-        if (tmp.size() > 0) {
-            // Sort the items
-            Collections.sort(tmp);
+        // Always attach the adapter (even when initially empty) so SAF imports appear live
+        mAdapter = new GLKFileListAdapter(builder.getContext(), tmp);
+        lv.setAdapter(mAdapter);
+        lv.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override
+            public void onItemClick(AdapterView<?> adapter, View v, final int position, long id) {
+                long viewId = v.getId();
 
-            // Show the items in a list with their time stamps
-            mAdapter = new GLKFileListAdapter(builder.getContext(), tmp);
-            lv.setAdapter(mAdapter);
-            lv.setOnItemClickListener(new AdapterView.OnItemClickListener() {
-                @Override
-                public void onItemClick(AdapterView<?> adapter, View v, final int position, long id) {
-                    long viewId = v.getId();
+                final Activity act = getActivity();
+                if (act == null || act.isFinishing()) {
+                    FabLogger.error("GLKFileDialog: cannot retrieve parent activity or activity is finishing, command aborted.");
+                    return;
+                }
 
-                    final Activity act = getActivity();
-                    if (act == null || act.isFinishing()) {
-                        FabLogger.error("GLKFileDialog: cannot retrieve parent activity or activity is finishing, rename command aborted.");
-                        return;
-                    }
+                final LIST_ITEM item = mAdapter.getItem(position);
 
-                    final LIST_ITEM item = mAdapter.getItem(position);
-
-                    if (viewId == R.id.GlkFileRename) {
-                        // give user a chance to change name
-                        AlertDialog.Builder builder = new AlertDialog.Builder(act);
-                        final EditText input = new EditText(act);
-                        input.setInputType(InputType.TYPE_CLASS_TEXT);
-                        input.setText(item.mName);
-                        builder.setTitle(R.string.dialog_rename_file_title);
-                        builder.setView(input);
-                        builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
-                            @Override
-                            public void onClick(DialogInterface dialog, int which) {
-                                String name = input.getText().toString();
-                                // remove any symbols that can interfere with paths
-                                name = name.replace("/", "").replace(".", "");
-                                if (!name.equals("")) {
-                                    File src = item.mFile;
-                                    File dst = new File(src.getParent(), name + ext);
-                                    if (dst.exists()) {
-                                        Toast.makeText(act,
-                                                "That name is already taken - try something else.",
-                                                Toast.LENGTH_LONG).show();
-                                    } else {
-                                        if (src.renameTo(dst)) {
-                                            tmp.set(position, new LIST_ITEM(dst, lenExt));
-                                            mAdapter.notifyDataSetInvalidated();
-                                        } else {
-                                            Toast.makeText(act,
-                                                    "Failed to rename file.",
-                                                    Toast.LENGTH_LONG).show();
-                                        }
-                                    }
-                                }
+                if (viewId == R.id.GlkFileExport) {
+                    mPendingExportFile = item.mFile;
+                    mExportSafLauncher.launch(item.mFile.getName());
+                } else if (viewId == R.id.GlkFileRename) {
+                    // give user a chance to change name
+                    AlertDialog.Builder builder = new AlertDialog.Builder(act);
+                    final EditText input = new EditText(act);
+                    input.setInputType(InputType.TYPE_CLASS_TEXT);
+                    input.setText(item.mName);
+                    builder.setTitle(R.string.dialog_rename_file_title);
+                    builder.setView(input);
+                    builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            String name = input.getText().toString();
+                            File dst = FabulariumStorageManager.renameStagedFile(item.mFile, name, ext);
+                            if (dst != null) {
+                                tmp.set(position, new LIST_ITEM(dst, lenExt));
+                                Collections.sort(tmp);
+                                mAdapter.notifyDataSetChanged();
+                            } else {
+                                Toast.makeText(act,
+                                        "Could not rename file (name may already exist or be invalid).",
+                                        Toast.LENGTH_LONG).show();
                             }
-                        }).setNegativeButton(R.string.dialog_cancel, new DialogInterface.OnClickListener() {
-                            @Override
-                            public void onClick(DialogInterface dialog, int which) {
-                                // do nothing
+                        }
+                    }).setNegativeButton(R.string.dialog_cancel, new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            // do nothing
+                        }
+                    });
+                    builder.show();
+                } else if (viewId == R.id.GlkFileDelete) {
+                    AlertDialog.Builder builder = new AlertDialog.Builder(act);
+                    builder.setTitle(R.string.dialog_delete_file_title);
+                    builder.setMessage("Are you sure you want to delete '" + item.mName + "'?");
+                    builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialogInterface, int i) {
+                            if (FabulariumStorageManager.deleteStagedFile(item.mFile)) {
+                                tmp.remove(position);
+                                mAdapter.notifyDataSetChanged();
+                            } else {
+                                Toast.makeText(act,
+                                        "Failed to delete file.",
+                                        Toast.LENGTH_LONG).show();
                             }
-                        });
-                        builder.show();
-                    } else if (viewId == R.id.GlkFileDelete) {
-                        AlertDialog.Builder builder = new AlertDialog.Builder(act);
-                        builder.setTitle(R.string.dialog_delete_file_title);
-                        builder.setMessage("Are you sure you want to delete '" + item.mName + "'?");
-                        builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
-                            @Override
-                            public void onClick(DialogInterface dialogInterface, int i) {
-                                if (item.mFile.delete()) {
-                                    tmp.remove(position);
-                                    mAdapter.notifyDataSetInvalidated();
-                                } else {
-                                    Toast.makeText(act,
-                                            "Failed to delete file.",
-                                            Toast.LENGTH_LONG).show();
-                                }
-                            }
-                        }).setNegativeButton(R.string.dialog_cancel, new DialogInterface.OnClickListener() {
-                            @Override
-                            public void onClick(DialogInterface dialogInterface, int i) {
-                                // do nothing
-                            }
-                        });
-                        builder.setIcon(android.R.drawable.ic_dialog_alert);
-                        builder.show();
-                    } else {
-                        if (mListener != null) {
-                            mListener.onDialogFinish(item.mFile.getAbsolutePath());
-                            mListener = null;
+                        }
+                    }).setNegativeButton(R.string.dialog_cancel, new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialogInterface, int i) {
+                            // do nothing
+                        }
+                    });
+                    builder.setIcon(android.R.drawable.ic_dialog_alert);
+                    builder.show();
+                } else {
+                    if (mListener != null) {
+                        mListener.onDialogFinish(item.mFile.getAbsolutePath());
+                        mListener = null;
+                        if (getDialog() != null) {
                             getDialog().dismiss();
                         }
                     }
                 }
-            });
-        }
+            }
+        });
 
         builder.setView(dialogView);
+
+        // Allow importing a save/transcript/data file via Storage Access Framework
+        builder.setNeutralButton(R.string.glk_file_import_saf, null);
 
         // Only add the NEW button if the file will have write access
         if (fmode != GLKConstants.filemode_Read) {

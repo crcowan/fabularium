@@ -20,7 +20,7 @@
 package com.luxlunae.glk;
 
 import android.annotation.SuppressLint;
-import android.arch.lifecycle.ViewModelProviders;
+import androidx.lifecycle.ViewModelProvider;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.res.Configuration;
@@ -30,10 +30,10 @@ import android.os.Bundle;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.speech.tts.TextToSpeech;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
-import android.support.v4.app.FragmentActivity;
-import android.support.v7.app.AlertDialog;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.fragment.app.FragmentActivity;
+import androidx.appcompat.app.AlertDialog;
 import android.view.KeyEvent;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -48,9 +48,11 @@ import com.luxlunae.fabularium.MainActivity;
 import com.luxlunae.fabularium.PreferencesActivity;
 import com.luxlunae.fabularium.PreferencesActivity.ParcelableSharedPrefs;
 import com.luxlunae.fabularium.R;
+import com.luxlunae.fabularium.ui.ComposeActivityHosts;
 import com.luxlunae.glk.controller.GLKController;
 import com.luxlunae.glk.controller.GLKEvent;
 import com.luxlunae.glk.model.GLKModel;
+import com.luxlunae.glk.repository.GlkInputRequest;
 import com.luxlunae.glk.view.keyboard.GLKKeyboardView;
 import com.luxlunae.glk.view.window.GLKNonPairV;
 import com.luxlunae.glk.view.window.GLKScreen;
@@ -78,6 +80,8 @@ public class GLKActivity extends FragmentActivity
     private boolean mScreenReady = false;
     private boolean mTTSDone = true;
     private boolean mDebuggingMode = false;
+    private int mLastViewportWidth = 0;
+    private int mLastViewportHeight = 0;
 
     private static int getBundleSizeInBytes(Bundle bundle) {
         Parcel parcel = Parcel.obtain();
@@ -118,10 +122,13 @@ public class GLKActivity extends FragmentActivity
 
         Intent intent = getIntent();
         String gameFormat = intent.getStringExtra(MainActivity.GAME_FORMAT);
-        if (!gameFormat.equals("html")) {
+        if (gameFormat == null) {
+            gameFormat = "";
+        }
+        if (!"html".equals(gameFormat)) {
             // The first time this is called it creates a new ViewModel instance
             // When called again during same application lifecycle, it will return pre-existing instance
-            mModel = ViewModelProviders.of(this).get(GLKModel.class);
+            mModel = new ViewModelProvider(this).get(GLKModel.class);
         }
 
         if (savedInstanceState == null) {
@@ -158,8 +165,7 @@ public class GLKActivity extends FragmentActivity
             //       "Note: This class does not support use across multiple processes."
             //
             ParcelableSharedPrefs sharedPref = (ParcelableSharedPrefs) p;
-            if (gameFormat.equals("html")) {
-                // HTML - run game in a webview
+            if ("html".equals(gameFormat)) {
                 boolean enableJs = sharedPref.getBoolean(PreferencesActivity.KEY_PREF_HTML_ENABLE_JS, true);
                 boolean enableDom = sharedPref.getBoolean(PreferencesActivity.KEY_PREF_HTML_ENABLE_DOM, true);
                 boolean enableZoom = sharedPref.getBoolean(PreferencesActivity.KEY_PREF_HTML_ENABLE_ZOOM, true);
@@ -167,165 +173,56 @@ public class GLKActivity extends FragmentActivity
                 boolean loadOverview = sharedPref.getBoolean(PreferencesActivity.KEY_PREF_HTML_LOAD_OVEVIEW, false);
                 boolean useWideViewport = sharedPref.getBoolean(PreferencesActivity.KEY_PREF_HTML_USE_WIDE_VIEWPORT, false);
 
-                // The one and only view for HTML games (we always use the system keyboard).
-                WebView screen = new WebView(this);
-                WebSettings settings = screen.getSettings();
-                settings.setJavaScriptEnabled(enableJs);
-                settings.setDomStorageEnabled(enableDom);
-                settings.setBuiltInZoomControls(enableZoom);
-                settings.setDisplayZoomControls(displayZoom);
-                settings.setLoadWithOverviewMode(loadOverview);
-                settings.setUseWideViewPort(useWideViewport);
-                screen.setLayoutParams(new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-                // Note that requestWindowFeature(...) and setFlags(...) need to be called BEFORE setContentView.
-                requestWindowFeature(Window.FEATURE_NO_TITLE);
-                Window win = getWindow();
-                if (win == null) {
-                    // getWindow() may return NULL "if the activity is not visual". Not sure what that means, in the Android
-                    // source code it returns mWindow which is set when the internal function attach() is called. Anyway, to
-                    // be safe just check here and die if necessary.
-                    GLKLogger.error("GLKActivity: cannot get reference to underlying window object. Cannot run game, sorry.");
-                    finish();
-                    return;
-                }
-                win.setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN, WindowManager.LayoutParams.FLAG_FULLSCREEN);
-
-                // From the Android documentation:
-                //   setContentView:
-                //     "Note that calling this function "locks in" various characteristics of the window that can not,
-                //      from this point forward, be changed: the features that have been requested with requestFeature(int),
-                //      and certain window flags as described in setFlags(int, int)."
-                setContentView(screen);
-
-                // Keep clicked upon links within the same webview window rather
-                // than launching in a new browser. Because we're not passing
-                // local HTML files to another app this should also ensure that
-                // we don't crash with a FileUriExposedException.
-                // Thanks https://stackoverflow.com/questions/40560604/navigating-asset-based-html-files-in-webview-on-nougat
-                screen.setWebViewClient(new WebViewClient() {
-                    @Override
-                    public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                        return false;
-                    }
-                });
-
-                screen.loadUrl("file:///" + gamePath);
+                ComposeActivityHosts.attachHtmlContent(
+                        this,
+                        gamePath,
+                        enableJs,
+                        enableDom,
+                        enableZoom,
+                        displayZoom,
+                        loadOverview,
+                        useWideViewport
+                );
             } else {
-                // Not HTML - run game on GLK
-
-                // 1. Create the model
+                // 1. Initialise GLKModel (and its embedded GlkSessionRepository)
                 mModel.initialise(sharedPref, gamePath, gameFormat, gameIFID);
+                mModel.attachToScreen(null);
+                mModel.attachToFragmentManager(null);
 
-                // 2. Create the view
-                if ((mModel.mUsingHardwareKeyboard && !DEBUG_SOFT_KEYBOARD) || mModel.mUseBuiltinKeyboard || mModel.mKeyboardOff) {
-                    // We can show the game full screen for these cases
-                    // Note - we can't show the game full screen if the
-                    // user wants their system keyboard, because the game window
-                    // won't resize when the system keyboard pops up. Google says this
-                    // is the intended behaviour, without explaining why:
-                    //
-                    //   https://developer.android.com/reference/android/view/WindowManager.LayoutParams.html#FLAG_FULLSCREEN
-                    //
-                    // See also:
-                    //
-                    //  https://stackoverflow.com/questions/7417123/android-how-to-adjust-layout-in-full-screen-mode-when-softkeyboard-is-visible
-                    //  https://issuetracker.google.com/issues/36911528
-                    //
-                    // If lack of full-screen bothers you, for now you'll just have to use the built-in keyboard instead.
-                    requestWindowFeature(Window.FEATURE_NO_TITLE);
-                    Window win = getWindow();
-                    if (win == null) {
-                        // getWindow() may return NULL "if the activity is not visual". Not sure what that means, in the Android
-                        // source code it returns mWindow which is set when the internal function attach() is called. Anyway, to
-                        // be safe just check here and die if necessary.
-                        GLKLogger.error("GLKActivity: cannot get reference to underlying window object. Cannot run game, sorry.");
-                        finish();
-                        return;
-                    }
-                    win.setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN, WindowManager.LayoutParams.FLAG_FULLSCREEN);
-                }
-
-                if ((mModel.mUsingHardwareKeyboard && !DEBUG_SOFT_KEYBOARD) || mModel.mKeyboardOff) {
-                    // don't display any soft keyboard as we are either using the hardware keyboard or
-                    // the user has turned off the keyboard via fab.ini
-                    mScreen = new GLKScreen(this);
-                    mKeyboardView = null;
-                    setContentView(mScreen);
-                } else {
-                    // display a soft keyboard
-                    if (mModel.mUseBuiltinKeyboard) {
-                        // display our built-in keyboard (integrate into our content view)
-                        setContentView(R.layout.glk_display);
-                        mScreen = findViewById(GLKConstants.NULL);
-                        mKeyboardView = findViewById(R.id.glk_keyboard);
-                        mKeyboardView.setView(mScreen);
-                        mKeyboardView.setKeyboardMappings(mModel.mKeyboardMappings);
-                        mKeyboardView.resetKeyboard();
-                    } else {
-                        // display the system keyboard
-                        mScreen = new GLKScreen(this);
-                        mKeyboardView = null;
-                        Window win = getWindow();
-                        if (win == null) {
-                            // getWindow() may return NULL "if the activity is not visual". Not sure what that means, in the Android
-                            // source code it returns mWindow which is set when the internal function attach() is called. Anyway, to
-                            // be safe just check here and die if necessary.
-                            GLKLogger.error("GLKActivity: cannot get reference to underlying window object. Cannot run game, sorry.");
-                            finish();
-                            return;
-                        }
-                        win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
-                        setContentView(mScreen);
-                    }
-                }
-                mScreen.setWindowMargins(mModel.mDefaultWindowMarginsPX);
-                mScreen.setBackgroundColor(mModel.mBackgroundColor);
-                mScreen.setResizeCallback(this);
-
-                mModel.attachToScreen(mScreen);
-                mModel.attachToFragmentManager(getFragmentManager());
-
-                // 3) Create the controller thread
+                // 2. Create the controller thread (starts once Compose reports initial viewport bounds + TTS ready)
                 mController = GLKController.create(mModel, this);
 
-                // Set up text to speech if the user has requested it.
+                // 3. Initialise TextToSpeech if enabled
                 if (mModel.mEnableTextToSpeech) {
-                    // First check if speech resources are available
-                    // as per recommendation on official Android developer's blog
-                    // at https://android-developers.googleblog.com/2009/09/introduction-to-text-to-speech-in.html
                     mTTSDone = false;
+                    Intent checkIntent = new Intent();
+                    checkIntent.setAction(TextToSpeech.Engine.ACTION_CHECK_TTS_DATA);
+                    startActivityForResult(checkIntent, CHECK_TTS_DATA);
+                } else {
+                    mTTSDone = true;
+                    mTts = null;
+                }
+
+                // 4. Attach Jetpack Compose Material 3 Glk player UI
+                Window win = getWindow();
+                if (win != null) {
+                    win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+                }
+                ComposeActivityHosts.attachGlkContent(this, mModel, mModel.getSessionRepository());
+            }
+        } else {
+            GLKLogger.debug("Restoring state of GLKActivity...");
+            if (mModel != null) {
+                mModel.attachToScreen(null);
+                mModel.attachToFragmentManager(null);
+                if (mModel.mEnableTextToSpeech) {
                     Intent checkIntent = new Intent();
                     checkIntent.setAction(TextToSpeech.Engine.ACTION_CHECK_TTS_DATA);
                     startActivityForResult(checkIntent, CHECK_TTS_DATA);
                 } else {
                     mTts = null;
                 }
-            }
-        } else {
-            // Activity is restarting after being shut down
-            // Here are the state fields we need to consider:
-            //   1. mModel - already restored as it extends AndroidViewModel
-            //   2. mScreen - should be restored automatically as it is part of the view hierarchy
-            //   3. mKeyboardView - ditto
-            //   4. mController - a bit trickier, but as this is basically a JNI thread seems like it
-            //      won't actually get terminated anyway...? Not sure...?
-            //      See https://stackoverflow.com/questions/11400853/life-span-of-jni-c-heap-in-an-android-app
-            GLKLogger.debug("Restoring state of GLKActivity...");
-
-            // refresh the volatile references held by mModel
-            mModel.attachToFragmentManager(getFragmentManager());
-
-            // Set up text to speech if the user has requested it.
-            if (mModel.mEnableTextToSpeech) {
-                // First check if speech resources are available
-                // as per recommendation on official Android developer's blog
-                // at https://android-developers.googleblog.com/2009/09/introduction-to-text-to-speech-in.html
-                Intent checkIntent = new Intent();
-                checkIntent.setAction(TextToSpeech.Engine.ACTION_CHECK_TTS_DATA);
-                startActivityForResult(checkIntent, CHECK_TTS_DATA);
-            } else {
-                mTts = null;
+                ComposeActivityHosts.attachGlkContent(this, mModel, mModel.getSessionRepository());
             }
         }
     }
@@ -582,40 +479,27 @@ public class GLKActivity extends FragmentActivity
 
     @Override
     public void onScreenSizeChanged(int w, int h, int oldw, int oldh) {
-        if (w > 0 && h > 0 && (w != oldw || h != oldh)) {
+        if (w > 0 && h > 0 && (w != mLastViewportWidth || h != mLastViewportHeight)) {
+            mLastViewportWidth = w;
+            mLastViewportHeight = h;
             GLKLogger.debug("GLKActivity: screen size set to " + w + " x " + h + " pixels.");
             mModel.setScreenSize(new Point(w, h));
             mScreenReady = true;
-            if (mController != null && mController.isAlive()) {
-                // The terp is already running. All we need to
-                // worry about is ensuring the keyboard is correctly
-                // resized.
-                if (mKeyboardView != null) {
-                    mKeyboardView.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            mKeyboardView.resetKeyboard();
-                        }
-                    });
-                }
-            } else {
-                // The terp is not running. If we've already finished
-                // playing any TTS (or no TTS to play), we're now
-                // ready to boot it up.
-                if (mTTSDone) {
-                    if (mController != null) {
-                        try {
-                            mController.start();
-                        } catch (IllegalThreadStateException e) {
-                            // thread has already started - just leave it
-                            GLKLogger.warn("GLKActivity: onScreenSizeChanged: trying to start a thread that has already started!");
-                        }
-                    } else {
-                        GLKLogger.error("GLKActivity: onScreenSizeChanged: Cannot start terp as the controller object is null,");
-                        finish();
-                    }
+            if (mController != null && !mController.isAlive() && mTTSDone) {
+                try {
+                    mController.start();
+                } catch (IllegalThreadStateException e) {
+                    GLKLogger.warn("GLKActivity: onScreenSizeChanged: trying to start a thread that has already started!");
                 }
             }
+        }
+    }
+
+    public void requestForceExitFromCompose() {
+        if (mController != null && mController.isAlive()) {
+            mModel.getSessionRepository().requestStop(mController);
+        } else {
+            finish();
         }
     }
 
@@ -758,13 +642,15 @@ public class GLKActivity extends FragmentActivity
 
     @Override
     public boolean dispatchKeyEvent(@NonNull KeyEvent event) {
-        if (mModel != null && mModel.mUsingHardwareKeyboard) {
-            if (event.getAction() == KeyEvent.ACTION_UP) {
+        if (super.dispatchKeyEvent(event)) {
+            return true;
+        }
+        if (mModel != null && mModel.getSessionRepository().getUiState().getValue().getActiveInput() instanceof GlkInputRequest.Char) {
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isSystem()) {
                 int keyCode = event.getKeyCode();
                 int primaryCode;
                 switch (keyCode) {
                     case KeyEvent.KEYCODE_DEL:
-                        // backspace
                         primaryCode = 8;
                         break;
                     case KeyEvent.KEYCODE_TAB:
@@ -791,16 +677,20 @@ public class GLKActivity extends FragmentActivity
                     case KeyEvent.KEYCODE_PAGE_DOWN:
                         primaryCode = 8671;
                         break;
+                    case KeyEvent.KEYCODE_ENTER:
+                    case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                        primaryCode = '\n';
+                        break;
                     default:
                         primaryCode = event.getUnicodeChar();
                         break;
                 }
-                int keyCodes[] = new int[1];
-                keyCodes[0] = primaryCode;
-                sendKeyCodes(keyCodes, null);
+                if (primaryCode != 0) {
+                    return mModel.getSessionRepository().submitUnicodeChar(primaryCode, null);
+                }
             }
         }
-        return super.dispatchKeyEvent(event);
+        return false;
     }
 
     @Override

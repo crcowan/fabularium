@@ -20,8 +20,7 @@
 
 package com.luxlunae.bebek.controller;
 
-import android.os.Environment;
-import android.support.annotation.NonNull;
+import androidx.annotation.NonNull;
 
 import com.luxlunae.bebek.model.MALR;
 import com.luxlunae.bebek.model.MAction;
@@ -724,23 +723,28 @@ public class MDebugger {
                     }
                     case "dump": {
                         // dumps the current game's source code into the given filename
-                        String outFile = Environment.getExternalStorageDirectory().getPath() +
-                                "/Fabularium/" + args[2];
-                        File f = new File(outFile);
+                        android.content.Context ctx = adv.mView.getContext();
                         String sInPath = adv.getFullPath();
-                        if (sInPath != null && !f.exists()) {
+                        if (ctx != null && sInPath != null) {
                             try {
-                                MFileIO.dumpRawTAF(sInPath, outFile);
-                                sb.append("Dumped source code of current game to '")
-                                        .append(outFile).append("'\n");
+                                File rootDir = com.luxlunae.fabularium.storage.FabulariumStorageManager.resolveDir(ctx, null);
+                                String safeName = com.luxlunae.fabularium.storage.FabulariumStorageManager.sanitizeFileName(args[2], "dump.taf");
+                                File f = com.luxlunae.fabularium.storage.FabulariumStorageManager.ensureChildInsideDir(rootDir, safeName);
+                                if (!f.exists()) {
+                                    MFileIO.dumpRawTAF(sInPath, f.getAbsolutePath());
+                                    sb.append("Dumped source code of current game to '")
+                                            .append(f.getAbsolutePath()).append("'\n");
+                                } else {
+                                    sb.append("Can't dump source. Does the specified output " +
+                                            "file already exist (if so you'll need to " +
+                                            "delete it manually)?\n");
+                                }
                             } catch (Exception e) {
                                 sb.append("Couldn't dump file: ")
                                         .append(e.getMessage()).append("\n");
                             }
                         } else {
-                            sb.append("Can't dump source. Does the specified output " +
-                                    "file already exist (if so you'll need to " +
-                                    "delete it manually)?\n");
+                            sb.append("Can't dump source: unavailable context or game path.\n");
                         }
                         sb.append("\n");
                         adv.mView.out(sb.toString());

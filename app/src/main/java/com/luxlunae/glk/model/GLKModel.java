@@ -20,8 +20,8 @@
 package com.luxlunae.glk.model;
 
 import android.app.Application;
-import android.app.FragmentManager;
-import android.arch.lifecycle.AndroidViewModel;
+import androidx.fragment.app.FragmentManager;
+import androidx.lifecycle.AndroidViewModel;
 import android.content.Context;
 import android.content.res.AssetManager;
 import android.content.res.Configuration;
@@ -31,10 +31,10 @@ import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.os.Build;
-import android.support.annotation.ColorInt;
-import android.support.annotation.Keep;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
+import androidx.annotation.ColorInt;
+import androidx.annotation.Keep;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import android.util.DisplayMetrics;
 import android.widget.Toast;
 
@@ -50,6 +50,7 @@ import com.luxlunae.glk.model.stream.GLKStreamManager;
 import com.luxlunae.glk.model.stream.window.GLKTextWindowM;
 import com.luxlunae.glk.model.stream.window.GLKWindowM;
 import com.luxlunae.glk.model.style.GLKStyleSpan;
+import com.luxlunae.glk.repository.GlkSessionRepository;
 import com.luxlunae.glk.view.keyboard.GLKKeyboardMapping;
 import com.luxlunae.glk.view.window.GLKScreen;
 import com.luxlunae.glk.view.window.HVScrollView;
@@ -189,14 +190,66 @@ public class GLKModel extends AndroidViewModel {
     public boolean mSubPixel = true;
     public int mWinFocusID = GLKConstants.NULL;
     private Point mScreenSize;
+    public float mDensity = 1.0f;
+    public long mTimerIntervalMs = 0L;
+    public int mFillRectOpsThisCycle = 0;
+    public boolean mLastSelectWasTimer = false;
+    public long mLastBurstUiUpdateMs = 0L;
+
+    // Read-only mapper telemetry pushed passively by native libglk or Java terps before glk_select
+    public volatile int mTelemetryCaps = 0;
+    public volatile int mTelemetryRestartEpoch = 0;
+    public volatile int mTelemetryRestoreEpoch = 0;
+    public volatile int mTelemetryUndoEpoch = 0;
+    public volatile int mTelemetryRoomId = -1;
+    @NonNull
+    public volatile String mTelemetryRoomKey = "";
+    @NonNull
+    public volatile String mTelemetryRoomName = "";
+    @NonNull
+    public volatile String mTelemetryExitsHint = "";
+
+    public void setMapperTelemetry(
+            int caps,
+            int restartEpoch,
+            int restoreEpoch,
+            int undoEpoch,
+            int roomId,
+            @Nullable String roomKey,
+            @Nullable String roomName,
+            @Nullable String exitsHint) {
+        mTelemetryCaps = caps;
+        mTelemetryRestartEpoch = restartEpoch;
+        mTelemetryRestoreEpoch = restoreEpoch;
+        mTelemetryUndoEpoch = undoEpoch;
+        mTelemetryRoomId = roomId;
+        mTelemetryRoomKey = (roomKey != null) ? roomKey : "";
+        mTelemetryRoomName = (roomName != null) ? roomName : "";
+        mTelemetryExitsHint = (exitsHint != null) ? exitsHint : "";
+    }
+
+    public int dpToPxFast(int dp) {
+        return (int) (dp * mDensity + 0.5f);
+    }
 
     private WeakReference<GLKScreen> mScreen;
     private WeakReference<FragmentManager> mFragMgr;
+    @NonNull
+    public final GlkSessionRepository mSessionRepository = new GlkSessionRepository();
 
     public GLKModel(@NonNull Application application) {
         super(application);
         mResourceMgr = new GLKResourceManager(this);
         mStreamMgr = new GLKStreamManager();
+    }
+
+    @NonNull
+    public GlkSessionRepository getSessionRepository() {
+        return mSessionRepository;
+    }
+
+    public boolean hasAttachedScreen() {
+        return mScreen != null && mScreen.get() != null;
     }
 
     private static GLKController.TerpType getTerpFromName(@NonNull String terpName) {
@@ -522,6 +575,7 @@ public class GLKModel extends AndroidViewModel {
 
         Resources res = getApplication().getResources();
         DisplayMetrics dm = res.getDisplayMetrics();
+        mDensity = dm.density;
 
         // Work out the appropriate terp to use
         mGamePath = gamePath;
@@ -842,6 +896,7 @@ public class GLKModel extends AndroidViewModel {
         }
 
         GLKLogger.flush();
+        mSessionRepository.bindModel(this);
     }
 
     @Nullable
@@ -928,6 +983,9 @@ public class GLKModel extends AndroidViewModel {
     }
 
     public void setScreenSize(@NonNull Point newSize) {
+        if (newSize.x <= 0 || newSize.y <= 0 || newSize.equals(mScreenSize)) {
+            return;
+        }
         mScreenSize = new Point(newSize);
         GLKWindowM root = mStreamMgr.getWindow(mRootWinID);
         if (root != null) {
@@ -1472,14 +1530,13 @@ public class GLKModel extends AndroidViewModel {
     }
 
     public void updateView() throws InterruptedException {
-        if (mScreen != null) {
-            GLKScreen scr = mScreen.get();
-            if (scr != null) {
-                scr.postUpdate(this);
-                return;
-            }
+        GLKScreen scr = (mScreen != null) ? mScreen.get() : null;
+        if (scr != null) {
+            mSessionRepository.onModelUpdated(this, false);
+            scr.postUpdate(this);
+        } else {
+            mSessionRepository.onModelUpdated(this, true);
         }
-        GLKLogger.warn("GLKModel: Couldn't update View as have lost reference to screen!");
     }
 
     public void attachToScreen(GLKScreen scr) {
@@ -1493,6 +1550,7 @@ public class GLKModel extends AndroidViewModel {
     public void shutdown() {
         // Now shut down the Model
         GLKLogger.debug("Shutting down Model...");
+        mSessionRepository.onSessionShutdown();
         mResourceMgr.clearImageCache();
         mStreamMgr.closeAllStreams(mRootWinID);
         mStreamMgr.deleteTempFiles();

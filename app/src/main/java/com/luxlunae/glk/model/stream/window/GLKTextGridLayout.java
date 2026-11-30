@@ -23,8 +23,8 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Point;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import android.text.TextPaint;
 
 import com.luxlunae.glk.GLKConstants;
@@ -54,6 +54,10 @@ class GLKTextGridLayout {
     private int mCols;
     private int mRows;
     @Nullable
+    private char[][] mCells;
+    @Nullable
+    private GLKStyleSpan[][] mCellStyles;
+    @Nullable
     private GLKStyleSpan styInsert;         // current style for inserting new chars (maintained across insertions)
     private int mCurHyperlinkVal = 0;       // if non-zero, characters inserted in this grid will be considered hyperlinks with this value
 
@@ -82,9 +86,32 @@ class GLKTextGridLayout {
 
     // styl specifies which style to use for any new rows/columns
     public void resize(int newRows, int newCols, @NonNull GLKStyleSpan styl) {
+        int oldRows = mRows;
+        int oldCols = mCols;
         mRows = newRows;
         mCols = newCols;
         calculateFontMetricsFromStyle(styl);
+
+        if (newRows > 0 && newCols > 0) {
+            char[][] newCells = new char[newRows][newCols];
+            GLKStyleSpan[][] newStyles = new GLKStyleSpan[newRows][newCols];
+            for (int r = 0; r < newRows; r++) {
+                for (int c = 0; c < newCols; c++) {
+                    if (mCells != null && mCellStyles != null && r < oldRows && c < oldCols) {
+                        newCells[r][c] = mCells[r][c];
+                        newStyles[r][c] = mCellStyles[r][c];
+                    } else {
+                        newCells[r][c] = ' ';
+                        newStyles[r][c] = styl;
+                    }
+                }
+            }
+            mCells = newCells;
+            mCellStyles = newStyles;
+        } else {
+            mCells = null;
+            mCellStyles = null;
+        }
     }
 
     public void clear() {
@@ -93,6 +120,12 @@ class GLKTextGridLayout {
         if (mHyperlinks != null) {
             mHyperlinks.clear();
             mHyperlinks = null;
+        }
+        if (mCells != null && mCellStyles != null) {
+            for (int r = 0; r < mCells.length; r++) {
+                java.util.Arrays.fill(mCells[r], ' ');
+                java.util.Arrays.fill(mCellStyles[r], null);
+            }
         }
     }
 
@@ -103,6 +136,10 @@ class GLKTextGridLayout {
     // If you don't want this to happen, ensure you pass a copy of the
     // style object.
     void putChar(char ch, int row, int col, @NonNull GLKStyleSpan style) {
+        if (mCells != null && mCellStyles != null && row >= 0 && row < mRows && col >= 0 && col < mCols) {
+            mCells[row][col] = ch;
+            mCellStyles[row][col] = style;
+        }
         markDirty(row, col, ch, style);
         if (mCurHyperlinkVal != GLKConstants.NULL) {
             if (mHyperlinks == null) {
@@ -202,5 +239,23 @@ class GLKTextGridLayout {
             mChar = ch;
             mTextStyle = styl;
         }
+    }
+
+    public int getRows() {
+        return mRows;
+    }
+
+    public int getCols() {
+        return mCols;
+    }
+
+    @Nullable
+    public char[][] getSnapshotChars() {
+        return mCells;
+    }
+
+    @Nullable
+    public GLKStyleSpan[][] getSnapshotStyles() {
+        return mCellStyles;
     }
 }

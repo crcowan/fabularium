@@ -24,18 +24,18 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
-import android.support.design.widget.TabLayout;
-import android.support.v4.app.Fragment;
-import android.support.v4.app.FragmentActivity;
-import android.support.v4.app.FragmentManager;
-import android.support.v4.app.FragmentStatePagerAdapter;
-import android.support.v4.view.PagerAdapter;
-import android.support.v4.view.ViewPager;
-import android.support.v7.app.AlertDialog;
-import android.support.v7.app.AppCompatActivity;
-import android.support.v7.widget.Toolbar;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import com.google.android.material.tabs.TabLayout;
+import androidx.fragment.app.Fragment;
+import androidx.fragment.app.FragmentActivity;
+import androidx.fragment.app.FragmentManager;
+import androidx.fragment.app.FragmentStatePagerAdapter;
+import androidx.viewpager.widget.PagerAdapter;
+import androidx.viewpager.widget.ViewPager;
+import androidx.appcompat.app.AlertDialog;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.Toolbar;
 import android.view.LayoutInflater;
 import android.view.Menu;
 import android.view.MenuInflater;
@@ -275,112 +275,105 @@ public class TextEditorActivity extends AppCompatActivity {
      */
     @Override
     public boolean onOptionsItemSelected(@NonNull MenuItem item) {
-        switch (item.getItemId()) {
-            case R.id.action_save_textfile: {
-                if (mIdeMode) {
-                    // save the current tab
-                    int pos = mViewPager.getCurrentItem();
-                    TextEditorFragment frag = (TextEditorFragment) mPagerAdapter.instantiateItem(mViewPager, pos);
+        int id = item.getItemId();
+        if (id == R.id.action_save_textfile) {
+            if (mIdeMode) {
+                // save the current tab
+                int pos = mViewPager.getCurrentItem();
+                TextEditorFragment frag = (TextEditorFragment) mPagerAdapter.instantiateItem(mViewPager, pos);
+                frag.saveFile();
+            } else {
+                // save the single text file
+                try {
+                    FileWriter writer = new FileWriter(mTextFile);
+                    writer.write(mTextEditor.getText().toString());
+                    writer.flush();
+                    writer.close();
+                    Toast.makeText(this, "Saved " + mTextFile.getName(), Toast.LENGTH_SHORT).show();
+                } catch (IOException e) {
+                    Toast.makeText(this, "Error: could not save " + mTextFile.getName(), Toast.LENGTH_LONG).show();
+                    return false;
+                }
+            }
+            return true;
+        } else if (id == R.id.action_compile_textfile) {
+            if (mIdeMode) {
+                // save the files
+              /*  TextEditorFragment frag;
+                for (int i = 0; i < mFiles.length; i++) {
+                    frag = (TextEditorFragment) mPagerAdapter.instantiateItem(mViewPager, i);
                     frag.saveFile();
+                } */
+
+                // now run the compile command
+                StringBuilder cmd = new StringBuilder();
+                cmd.append(mCompiler).append(" ");
+
+                // append the include / lib paths for system directories
+                try {
+                    switch (mCompiler) {
+                        case "inform":
+                            cmd.append("+").append(GLKConstants.getDir(this, GLKConstants.SUBDIR.LIB_INFORM));
+                            cmd.append(",").append(GLKConstants.getDir(this, GLKConstants.SUBDIR.INCLUDE_INFORM));
+                            cmd.append(" ");
+                            break;
+                        case "t3make":
+                            cmd.append("-FL ").append(GLKConstants.getDir(this, GLKConstants.SUBDIR.LIB_TADS3));
+                            cmd.append(" -FI ").append(GLKConstants.getDir(this, GLKConstants.SUBDIR.INCLUDE_TADS3));
+                            cmd.append(" -I ").append(GLKConstants.getDir(this, GLKConstants.SUBDIR.LIB_TADS3)).append("/adv3/");
+                            cmd.append(" -I ").append(GLKConstants.getDir(this, GLKConstants.SUBDIR.INCLUDE_TADS3)).append("/adv3/en_us/");
+                            cmd.append(" ");
+                            break;
+                        default:
+                            // do nothing
+                            break;
+                    }
+                } catch (@NonNull IOException | SecurityException e) {
+                    FabLogger.warn("TextEditorActivity: cannot access one or more of the compiler library / include directories. Check you have granted read/write permissions. If you have overridden the default paths, also check Fabularium has read/write access to the paths you have specified.");
+                }
+                cmd.append(mCompilerArgs);
+                Intent intent = new Intent(this, RunProgramService.class);
+                intent.putExtra(RunProgramService.CMD_ARGS, cmd.toString());
+                intent.putExtra(RunProgramService.CMD_RECEIVER, mProgResultReceiver);
+                startService(intent);
+            }
+            return true;
+        } else if (id == R.id.action_run_project) {
+            if (mIdeMode) {
+                File gameFile = new File(mGamePath);
+                if (!gameFile.exists()) {
+                    Toast.makeText(this,
+                            "The game file " + mGamePath + " doesn't exist. Try compiling the source code first, then run this command again.",
+                            Toast.LENGTH_LONG).show();
                 } else {
-                    // save the single text file
-                    try {
-                        FileWriter writer = new FileWriter(mTextFile);
-                        writer.write(mTextEditor.getText().toString());
-                        writer.flush();
-                        writer.close();
-                        Toast.makeText(this, "Saved " + mTextFile.getName(), Toast.LENGTH_SHORT).show();
-                    } catch (IOException e) {
-                        Toast.makeText(this, "Error: could not save " + mTextFile.getName(), Toast.LENGTH_LONG).show();
-                        return false;
-                    }
+                    Intent intent = new Intent(this, GLKActivity.class);
+                    intent.putExtra(MainActivity.GAME_PATH, mGamePath);
+                    intent.putExtra(MainActivity.GAME_FORMAT, mGameFormat);
+                    intent.putExtra(MainActivity.GAME_IFID, "????");
+                    intent.putExtra(MainActivity.USER_PREFS, PreferencesActivity.getReadOnlyPrefs(this));
+                    startActivity(intent);
                 }
-                return true;
             }
+            return true;
+        } else if (id == R.id.action_show_line_numbers) {
+            item.setChecked(!item.isChecked());
 
-            case R.id.action_compile_textfile: {
-                if (mIdeMode) {
-                    // save the files
-                  /*  TextEditorFragment frag;
-                    for (int i = 0; i < mFiles.length; i++) {
-                        frag = (TextEditorFragment) mPagerAdapter.instantiateItem(mViewPager, i);
-                        frag.saveFile();
-                    } */
-
-                    // now run the compile command
-                    StringBuilder cmd = new StringBuilder();
-                    cmd.append(mCompiler).append(" ");
-
-                    // append the include / lib paths for system directories
-                    try {
-                        switch (mCompiler) {
-                            case "inform":
-                                cmd.append("+").append(GLKConstants.getDir(this, GLKConstants.SUBDIR.LIB_INFORM));
-                                cmd.append(",").append(GLKConstants.getDir(this, GLKConstants.SUBDIR.INCLUDE_INFORM));
-                                cmd.append(" ");
-                                break;
-                            case "t3make":
-                                cmd.append("-FL ").append(GLKConstants.getDir(this, GLKConstants.SUBDIR.LIB_TADS3));
-                                cmd.append(" -FI ").append(GLKConstants.getDir(this, GLKConstants.SUBDIR.INCLUDE_TADS3));
-                                cmd.append(" -I ").append(GLKConstants.getDir(this, GLKConstants.SUBDIR.LIB_TADS3)).append("/adv3/");
-                                cmd.append(" -I ").append(GLKConstants.getDir(this, GLKConstants.SUBDIR.INCLUDE_TADS3)).append("/adv3/en_us/");
-                                cmd.append(" ");
-                                break;
-                            default:
-                                // do nothing
-                                break;
-                        }
-                    } catch (@NonNull IOException | SecurityException e) {
-                        FabLogger.warn("TextEditorActivity: cannot access one or more of the compiler library / include directories. Check you have granted read/write permissions. If you have overridden the default paths, also check Fabularium has read/write access to the paths you have specified.");
-                    }
-                    cmd.append(mCompilerArgs);
-                    Intent intent = new Intent(this, RunProgramService.class);
-                    intent.putExtra(RunProgramService.CMD_ARGS, cmd.toString());
-                    intent.putExtra(RunProgramService.CMD_RECEIVER, mProgResultReceiver);
-                    startService(intent);
-                }
-                return true;
+            if (mIdeMode) {
+                // save the current tab
+                int pos = mViewPager.getCurrentItem();
+                TextEditorFragment frag = (TextEditorFragment) mPagerAdapter.instantiateItem(mViewPager, pos);
+                frag.toggleLineNumbers();
+            } else {
+                mTextEditor.toggleLineNumbers();
             }
-
-            case R.id.action_run_project: {
-                if (mIdeMode) {
-                    File gameFile = new File(mGamePath);
-                    if (!gameFile.exists()) {
-                        Toast.makeText(this,
-                                "The game file " + mGamePath + " doesn't exist. Try compiling the source code first, then run this command again.",
-                                Toast.LENGTH_LONG).show();
-                    } else {
-                        Intent intent = new Intent(this, GLKActivity.class);
-                        intent.putExtra(MainActivity.GAME_PATH, mGamePath);
-                        intent.putExtra(MainActivity.GAME_FORMAT, mGameFormat);
-                        intent.putExtra(MainActivity.GAME_IFID, "????");
-                        intent.putExtra(MainActivity.USER_PREFS, PreferencesActivity.getReadOnlyPrefs(this));
-                        startActivity(intent);
-                    }
-                }
-                return true;
-            }
-
-            case R.id.action_show_line_numbers:
-                item.setChecked(!item.isChecked());
-
-                if (mIdeMode) {
-                    // save the current tab
-                    int pos = mViewPager.getCurrentItem();
-                    TextEditorFragment frag = (TextEditorFragment) mPagerAdapter.instantiateItem(mViewPager, pos);
-                    frag.toggleLineNumbers();
-                } else {
-                    mTextEditor.toggleLineNumbers();
-                }
-                return true;
-
-            case R.id.action_goto_line:
-                Toast.makeText(this, "TODO: goto line", Toast.LENGTH_LONG).show();
-
-            default:
-                // If we got here, the user's action was not recognized.
-                // Invoke the superclass to handle it.
-                return super.onOptionsItemSelected(item);
+            return true;
+        } else if (id == R.id.action_goto_line) {
+            Toast.makeText(this, "TODO: goto line", Toast.LENGTH_LONG).show();
+            return super.onOptionsItemSelected(item);
+        } else {
+            // If we got here, the user's action was not recognized.
+            // Invoke the superclass to handle it.
+            return super.onOptionsItemSelected(item);
         }
     }
 

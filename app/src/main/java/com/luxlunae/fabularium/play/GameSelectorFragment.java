@@ -30,15 +30,17 @@ import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
 import android.preference.PreferenceManager;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
-import android.support.v4.app.Fragment;
-import android.support.v4.app.FragmentActivity;
-import android.support.v4.app.LoaderManager;
-import android.support.v4.content.CursorLoader;
-import android.support.v4.content.Loader;
-import android.support.v7.app.AlertDialog;
-import android.support.v7.widget.PopupMenu;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.fragment.app.Fragment;
+import androidx.fragment.app.FragmentActivity;
+import androidx.loader.app.LoaderManager;
+import androidx.loader.content.CursorLoader;
+import androidx.loader.content.Loader;
+import androidx.appcompat.app.AlertDialog;
+import androidx.appcompat.widget.PopupMenu;
 import android.util.DisplayMetrics;
 import android.view.LayoutInflater;
 import android.view.Menu;
@@ -103,6 +105,32 @@ public class GameSelectorFragment extends Fragment
 
     private GridView mGridView;
     private int mSelPosition;
+
+    private final ActivityResultLauncher<String[]> mImportStoriesLauncher =
+            registerForActivityResult(new ActivityResultContracts.OpenMultipleDocuments(), uris -> {
+                FragmentActivity act = getActivity();
+                if (act == null || act.isFinishing() || uris == null || uris.isEmpty()) {
+                    return;
+                }
+                SafLibraryImporter.importAndIndexStoriesAsync(
+                        this,
+                        act,
+                        mDbHelper,
+                        uris,
+                        (batchResult, indexedCount) -> {
+                            if (!isAdded() || act.isFinishing()) {
+                                return;
+                            }
+                            restartLoader();
+                            int staged = batchResult.getImportedFiles().size();
+                            int failed = batchResult.getFailureCount();
+                            String message = failed == 0
+                                    ? "Imported " + staged + " story file(s)"
+                                    : "Imported " + staged + " story file(s); " + failed + " failed";
+                            Toast.makeText(act, message, Toast.LENGTH_LONG).show();
+                        }
+                );
+            });
 
     /**
      * Called to do initial creation of a fragment. This is called after onAttach(Activity) and
@@ -262,163 +290,152 @@ public class GameSelectorFragment extends Fragment
             return false;
         }
 
-        switch (item.getItemId()) {
-            case R.id.action_settings: {
-                // Show settings UI
-                Intent i = new Intent(act, PreferencesActivity.class);
-                startActivity(i);
-                return true;
-            }
+        int id = item.getItemId();
+        if (id == R.id.action_import_story) {
+            mImportStoriesLauncher.launch(new String[]{"*/*"});
+            return true;
+        } else if (id == R.id.action_settings) {
+            // Show settings UI
+            Intent i = new Intent(act, PreferencesActivity.class);
+            startActivity(i);
+            return true;
+        } else if (id == R.id.action_sortOrder) {
+            // Prompt the user to specify their preferred sort order
+            AlertDialog.Builder builder = new AlertDialog.Builder(act);
+            builder.setTitle(R.string.menu_sortBy);
 
-            case R.id.action_sortOrder: {
-                // Prompt the user to specify their preferred sort order
-                AlertDialog.Builder builder = new AlertDialog.Builder(act);
-                builder.setTitle(R.string.menu_sortBy);
-
-                @SuppressLint("InflateParams") View dialogView = LayoutInflater.from(builder.getContext()).inflate(R.layout.glk_file_selector, null);
-                final ListView lv = dialogView.findViewById(R.id.lvGlkFiles);
-                final ArrayAdapter lst = ArrayAdapter.createFromResource(builder.getContext(),
-                        R.array.sort_array, android.R.layout.simple_list_item_single_choice);
-                final int[] sortIndices = getResources().getIntArray(R.array.sort_array_index);
-                final int[] pos = new int[1];
-                lv.setAdapter(lst);
-                lv.setChoiceMode(ListView.CHOICE_MODE_SINGLE);      // note: this is necessary to enable the checkboxes
-                lv.setOnItemClickListener(new AdapterView.OnItemClickListener() {
-                    @Override
-                    public void onItemClick(AdapterView<?> adapter, View v, int position, long id) {
-                        pos[0] = position;
-                    }
-                });
-
-                // Initialise the list to have the current sort order selected
-                for (int i = 0, sz = sortIndices.length; i < sz; i++) {
-                    if (sortIndices[i] == mSortIndex) {
-                        lv.setItemChecked(i, true);
-                        break;
-                    }
+            @SuppressLint("InflateParams") View dialogView = LayoutInflater.from(builder.getContext()).inflate(R.layout.glk_file_selector, null);
+            final ListView lv = dialogView.findViewById(R.id.lvGlkFiles);
+            final ArrayAdapter lst = ArrayAdapter.createFromResource(builder.getContext(),
+                    R.array.sort_array, android.R.layout.simple_list_item_single_choice);
+            final int[] sortIndices = getResources().getIntArray(R.array.sort_array_index);
+            final int[] pos = new int[1];
+            lv.setAdapter(lst);
+            lv.setChoiceMode(ListView.CHOICE_MODE_SINGLE);      // note: this is necessary to enable the checkboxes
+            lv.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+                @Override
+                public void onItemClick(AdapterView<?> adapter, View v, int position, long id) {
+                    pos[0] = position;
                 }
-                builder.setView(dialogView);
-                builder.setNegativeButton(R.string.dialog_sort_asc, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        setSortOrder(sortIndices[pos[0]], true);
-                    }
-                });
-                builder.setPositiveButton(R.string.dialog_sort_desc, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        setSortOrder(sortIndices[pos[0]], false);
-                    }
-                });
-                builder.setNeutralButton(getString(R.string.dialog_cancel), new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(@NonNull DialogInterface dialog, int which) {
-                        dialog.cancel();
-                    }
-                });
-                builder.show();
-                return true;
-            }
+            });
 
-            case R.id.action_refresh: {
-                // Refresh the database
-                AsyncProgressFragment frag = new AsyncProgressFragment();
-                act.getSupportFragmentManager().beginTransaction().add(frag, DB_REFRESH_TAG).commit();
-                try {
-                    File gameDir = new File(GLKConstants.getDir(act, GLKConstants.SUBDIR.GAME));
-                    frag.refreshDatabase(act.getResources(), act, mDbHelper, gameDir, this);
-                } catch (@NonNull IOException | SecurityException e) {
-                    FabLogger.error("  => Could not access game directory. Please check you have granted file read/write permissions and try again. If you have overridden the default paths in your settings, also check that Fabularium has read/write access to that path.");
+            // Initialise the list to have the current sort order selected
+            for (int i = 0, sz = sortIndices.length; i < sz; i++) {
+                if (sortIndices[i] == mSortIndex) {
+                    lv.setItemChecked(i, true);
+                    break;
                 }
-                return true;
             }
-
-            case R.id.action_resetConfig: {
-                // Reset fab.ini to the latest defaults
-                AlertDialog.Builder builder = new AlertDialog.Builder(act);
-                builder.setTitle(R.string.dialog_reset_config);
-                builder.setMessage("About to reset Fabularium's config files to their default settings. " +
-                        "If you want to preserve any custom settings, please back up those files before proceeding. Ready?");
-                builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialogInterface, int i) {
-                        if (act instanceof MainActivity) {
-                            try {
-                                String path = GLKConstants.getDir(act, null).concat("fab.ini");
-                                File f = new File(path);
-                                f.delete();
-                                path = GLKConstants.getDir(act, null).concat("keyboards.ini");
-                                f = new File(path);
-                                f.delete();
-                                ((MainActivity) act).copyCoreAssets();
-                                Toast.makeText(act, "Config files reset.", Toast.LENGTH_SHORT).show();
-                            } catch (IOException e) {
-                                Toast.makeText(act, "Could not reset config files: " + e.getMessage(), Toast.LENGTH_LONG).show();
-                            }
+            builder.setView(dialogView);
+            builder.setNegativeButton(R.string.dialog_sort_asc, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    setSortOrder(sortIndices[pos[0]], true);
+                }
+            });
+            builder.setPositiveButton(R.string.dialog_sort_desc, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    setSortOrder(sortIndices[pos[0]], false);
+                }
+            });
+            builder.setNeutralButton(getString(R.string.dialog_cancel), new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(@NonNull DialogInterface dialog, int which) {
+                    dialog.cancel();
+                }
+            });
+            builder.show();
+            return true;
+        } else if (id == R.id.action_refresh) {
+            // Refresh the database
+            AsyncProgressFragment frag = new AsyncProgressFragment();
+            act.getSupportFragmentManager().beginTransaction().add(frag, DB_REFRESH_TAG).commit();
+            try {
+                File gameDir = new File(GLKConstants.getDir(act, GLKConstants.SUBDIR.GAME));
+                frag.refreshDatabase(act.getResources(), act, mDbHelper, gameDir, this);
+            } catch (@NonNull IOException | SecurityException e) {
+                FabLogger.error("  => Could not access game directory. Please check you have granted file read/write permissions and try again. If you have overridden the default paths in your settings, also check that Fabularium has read/write access to that path.");
+            }
+            return true;
+        } else if (id == R.id.action_resetConfig) {
+            // Reset fab.ini to the latest defaults
+            AlertDialog.Builder builder = new AlertDialog.Builder(act);
+            builder.setTitle(R.string.dialog_reset_config);
+            builder.setMessage("About to reset Fabularium's config files to their default settings. " +
+                    "If you want to preserve any custom settings, please back up those files before proceeding. Ready?");
+            builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialogInterface, int i) {
+                    if (act instanceof MainActivity) {
+                        try {
+                            String path = GLKConstants.getDir(act, null).concat("fab.ini");
+                            File f = new File(path);
+                            f.delete();
+                            path = GLKConstants.getDir(act, null).concat("keyboards.ini");
+                            f = new File(path);
+                            f.delete();
+                            ((MainActivity) act).copyCoreAssets();
+                            Toast.makeText(act, "Config files reset.", Toast.LENGTH_SHORT).show();
+                        } catch (IOException e) {
+                            Toast.makeText(act, "Could not reset config files: " + e.getMessage(), Toast.LENGTH_LONG).show();
                         }
                     }
-                }).setNegativeButton(R.string.dialog_cancel, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialogInterface, int i) {
-                        // do nothing
-                    }
-                });
-                builder.setIcon(android.R.drawable.ic_dialog_alert);
-                builder.show();
-                return true;
-            }
-
-            case R.id.action_resetAdrift: {
-                // Reset the ADRIFT runtime library to the latest defaults
-                AlertDialog.Builder builder = new AlertDialog.Builder(act);
-                builder.setTitle(R.string.dialog_reset_adrift);
-                builder.setMessage("About to reset the ADRIFT 5 library (StandardLibrary.amf) used by Bebek to the latest default. " +
-                        "If you want to preserve any custom changes, please back up that file before proceeding. Ready?");
-                builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialogInterface, int i) {
-                        if (act instanceof MainActivity) {
-                            try {
-                                String path = GLKConstants.getDir(act, GLKConstants.SUBDIR.LIB_ADRIFT).concat("StandardLibrary.amf");
-                                File f = new File(path);
-                                f.delete();
-                                ((MainActivity) act).copyCoreAssets();
-                                Toast.makeText(act, "Standard ADRIFT 5 library reset.", Toast.LENGTH_SHORT).show();
-                            } catch (IOException e) {
-                                Toast.makeText(act, "Could not reset standard ADRIFT 5 library: " + e.getMessage(), Toast.LENGTH_LONG).show();
-                            }
+                }
+            }).setNegativeButton(R.string.dialog_cancel, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialogInterface, int i) {
+                    // do nothing
+                }
+            });
+            builder.setIcon(android.R.drawable.ic_dialog_alert);
+            builder.show();
+            return true;
+        } else if (id == R.id.action_resetAdrift) {
+            // Reset the ADRIFT runtime library to the latest defaults
+            AlertDialog.Builder builder = new AlertDialog.Builder(act);
+            builder.setTitle(R.string.dialog_reset_adrift);
+            builder.setMessage("About to reset the ADRIFT 5 library (StandardLibrary.amf) used by Bebek to the latest default. " +
+                    "If you want to preserve any custom changes, please back up that file before proceeding. Ready?");
+            builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialogInterface, int i) {
+                    if (act instanceof MainActivity) {
+                        try {
+                            String path = GLKConstants.getDir(act, GLKConstants.SUBDIR.LIB_ADRIFT).concat("StandardLibrary.amf");
+                            File f = new File(path);
+                            f.delete();
+                            ((MainActivity) act).copyCoreAssets();
+                            Toast.makeText(act, "Standard ADRIFT 5 library reset.", Toast.LENGTH_SHORT).show();
+                        } catch (IOException e) {
+                            Toast.makeText(act, "Could not reset standard ADRIFT 5 library: " + e.getMessage(), Toast.LENGTH_LONG).show();
                         }
                     }
-                }).setNegativeButton(R.string.dialog_cancel, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialogInterface, int i) {
-                        // do nothing
-                    }
-                });
-                builder.setIcon(android.R.drawable.ic_dialog_alert);
-                builder.show();
-                return true;
-            }
-
-            case R.id.action_licenses: {
-                // Show information about the other components
-                UrlDialogFragment dialog = UrlDialogFragment.newInstance();
-                dialog.setUrl(getString(R.string.html_licences_path_EN)).setTitle(getString(R.string.dialog_licences_title));
-                dialog.show(act.getSupportFragmentManager(), URL_DIALOG_TAG);
-                return true;
-            }
-
-            case R.id.action_help: {
-                UrlDialogFragment dialog = UrlDialogFragment.newInstance();
-                dialog.setUrl(getString(R.string.html_help_path_EN)).setTitle(getString(R.string.dialog_help_title));
-                dialog.show(act.getSupportFragmentManager(), URL_DIALOG_TAG);
-                return true;
-            }
-
-            default:
-                // If we got here, the user's action was not recognized.
-                // Invoke the superclass to handle it.
-                return super.onOptionsItemSelected(item);
+                }
+            }).setNegativeButton(R.string.dialog_cancel, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialogInterface, int i) {
+                    // do nothing
+                }
+            });
+            builder.setIcon(android.R.drawable.ic_dialog_alert);
+            builder.show();
+            return true;
+        } else if (id == R.id.action_licenses) {
+            // Show information about the other components
+            UrlDialogFragment dialog = UrlDialogFragment.newInstance();
+            dialog.setUrl(getString(R.string.html_licences_path_EN)).setTitle(getString(R.string.dialog_licences_title));
+            dialog.show(act.getSupportFragmentManager(), URL_DIALOG_TAG);
+            return true;
+        } else if (id == R.id.action_help) {
+            UrlDialogFragment dialog = UrlDialogFragment.newInstance();
+            dialog.setUrl(getString(R.string.html_help_path_EN)).setTitle(getString(R.string.dialog_help_title));
+            dialog.show(act.getSupportFragmentManager(), URL_DIALOG_TAG);
+            return true;
+        } else {
+            // If we got here, the user's action was not recognized.
+            // Invoke the superclass to handle it.
+            return super.onOptionsItemSelected(item);
         }
     }
 
@@ -492,88 +509,85 @@ public class GameSelectorFragment extends Fragment
             return false;
         }
 
-        switch (item.getItemId()) {
-            case R.id.action_showMetadata: {
-                Cursor cursor = (Cursor) mGridView.getItemAtPosition(mSelPosition);
-                String ifid = cursor.getString(1);  // assume this is the IFID, based on the way we created the adaptor
-                SQLiteDatabase dbReader = mDbHelper.getReadableDatabase();
-                IFictionRecord ifr = IFictionDbHelper.get(ifid, dbReader);
-                dbReader.close();
-                if (ifr == null) {
-                    Toast.makeText(act, "Cannot find IFID " + ifid + " in the database.  You need to refresh it.",
-                            Toast.LENGTH_LONG).show();
-                    return true;
-                }
-                IFictionDialogFragment d = new IFictionDialogFragment();
-                Bundle b = new Bundle();
-                b.putParcelable(MainActivity.DEFAULT_BITMAP, mDefaultIcon);
-                d.setArguments(b);
-                d.setIFictionRecord(ifr);
-                d.show(act.getSupportFragmentManager(), IFICTION_DIALOG_TAG);
+        int id = item.getItemId();
+        if (id == R.id.action_showMetadata) {
+            Cursor cursor = (Cursor) mGridView.getItemAtPosition(mSelPosition);
+            String ifid = cursor.getString(1);  // assume this is the IFID, based on the way we created the adaptor
+            SQLiteDatabase dbReader = mDbHelper.getReadableDatabase();
+            IFictionRecord ifr = IFictionDbHelper.get(ifid, dbReader);
+            dbReader.close();
+            if (ifr == null) {
+                Toast.makeText(act, "Cannot find IFID " + ifid + " in the database.  You need to refresh it.",
+                        Toast.LENGTH_LONG).show();
                 return true;
             }
-            case R.id.action_getMetadata: {
-                SharedPreferences sharedPref = PreferenceManager.getDefaultSharedPreferences(act);
-                String metadataUrl = sharedPref.getString(PreferencesActivity.KEY_PREF_SERVER_URL, METADATA_DEF_SERVER_IFID);
-                if (metadataUrl.equals("")) {
-                    Toast.makeText(act, "Metadata server url in the settings is blank. Please specify it, then rerun this command.",
-                            Toast.LENGTH_LONG).show();
-                    return true;
-                }
-
-                Cursor cursor = (Cursor) mGridView.getItemAtPosition(mSelPosition);
-                String ifid = cursor.getString(1);  // assume this is the IFID, based on the way we created the adaptor
-                SQLiteDatabase dbReader = mDbHelper.getReadableDatabase();
-                IFictionRecord ifr = IFictionDbHelper.get(ifid, dbReader);
-                dbReader.close();
-                if (ifr == null) {
-                    Toast.makeText(act, "Cannot find IFID " + ifid + " in the database.  You need to refresh it.",
-                            Toast.LENGTH_LONG).show();
-                    return true;
-                }
-                IFictionRecord[] ifrs = new IFictionRecord[1];
-                ifrs[0] = ifr;
-
-                // Run the task in a new fragment
-                AsyncProgressFragment f = new AsyncProgressFragment();
-                act.getSupportFragmentManager().beginTransaction().add(f, "frag_gamesel").commit();
-                f.downloadMetadata(act.getResources(), this, act, metadataUrl, ifrs);
+            IFictionDialogFragment d = new IFictionDialogFragment();
+            Bundle b = new Bundle();
+            b.putParcelable(MainActivity.DEFAULT_BITMAP, mDefaultIcon);
+            d.setArguments(b);
+            d.setIFictionRecord(ifr);
+            d.show(act.getSupportFragmentManager(), IFICTION_DIALOG_TAG);
+            return true;
+        } else if (id == R.id.action_getMetadata) {
+            SharedPreferences sharedPref = PreferenceManager.getDefaultSharedPreferences(act);
+            String metadataUrl = sharedPref.getString(PreferencesActivity.KEY_PREF_SERVER_URL, METADATA_DEF_SERVER_IFID);
+            if (metadataUrl.equals("")) {
+                Toast.makeText(act, "Metadata server url in the settings is blank. Please specify it, then rerun this command.",
+                        Toast.LENGTH_LONG).show();
                 return true;
             }
-            case R.id.action_removeFromGameLibrary: {
-                Cursor cursor = (Cursor) mGridView.getItemAtPosition(mSelPosition);
-                final String ifid = cursor.getString(1);  // assume this is the IFID, based on the way we created the adaptor
-                final String title = cursor.getString(2);   // assume this is the title, based on the way we created the adaptor
 
-                AlertDialog.Builder builder = new AlertDialog.Builder(act);
-                builder.setTitle(R.string.dialog_remove_game_title);
-                builder.setMessage("About to remove '" + title +
-                        "' from your game library. This will also delete any downloaded metadata.");
-                builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialogInterface, int i) {
-                        boolean ret = mDbHelper.deleteGameMetaData(ifid);
-                        if (!act.isFinishing()) {
-                            Toast.makeText(act,
-                                    ret ? "Removed '" + title + "' from the game library." :
-                                            "Could not remove '" + title + "' from the game library.",
-                                    Toast.LENGTH_LONG).show();
-                            restartLoader();
-                        }
+            Cursor cursor = (Cursor) mGridView.getItemAtPosition(mSelPosition);
+            String ifid = cursor.getString(1);  // assume this is the IFID, based on the way we created the adaptor
+            SQLiteDatabase dbReader = mDbHelper.getReadableDatabase();
+            IFictionRecord ifr = IFictionDbHelper.get(ifid, dbReader);
+            dbReader.close();
+            if (ifr == null) {
+                Toast.makeText(act, "Cannot find IFID " + ifid + " in the database.  You need to refresh it.",
+                        Toast.LENGTH_LONG).show();
+                return true;
+            }
+            IFictionRecord[] ifrs = new IFictionRecord[1];
+            ifrs[0] = ifr;
+
+            // Run the task in a new fragment
+            AsyncProgressFragment f = new AsyncProgressFragment();
+            act.getSupportFragmentManager().beginTransaction().add(f, "frag_gamesel").commit();
+            f.downloadMetadata(act.getResources(), this, act, metadataUrl, ifrs);
+            return true;
+        } else if (id == R.id.action_removeFromGameLibrary) {
+            Cursor cursor = (Cursor) mGridView.getItemAtPosition(mSelPosition);
+            final String ifid = cursor.getString(1);  // assume this is the IFID, based on the way we created the adaptor
+            final String title = cursor.getString(2);   // assume this is the title, based on the way we created the adaptor
+
+            AlertDialog.Builder builder = new AlertDialog.Builder(act);
+            builder.setTitle(R.string.dialog_remove_game_title);
+            builder.setMessage("About to remove '" + title +
+                    "' from your game library. This will also delete any downloaded metadata.");
+            builder.setPositiveButton(R.string.dialog_ok, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialogInterface, int i) {
+                    boolean ret = mDbHelper.deleteGameMetaData(ifid);
+                    if (!act.isFinishing()) {
+                        Toast.makeText(act,
+                                ret ? "Removed '" + title + "' from the game library." :
+                                        "Could not remove '" + title + "' from the game library.",
+                                Toast.LENGTH_LONG).show();
+                        restartLoader();
                     }
-                }).setNegativeButton(R.string.dialog_cancel, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialogInterface, int i) {
-                        // do nothing
-                    }
-                });
-                builder.setIcon(android.R.drawable.ic_dialog_alert);
-                builder.show();
-                return true;
-            }
-            default:
-                // not recognised - do nothing
-                return false;
+                }
+            }).setNegativeButton(R.string.dialog_cancel, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialogInterface, int i) {
+                    // do nothing
+                }
+            });
+            builder.setIcon(android.R.drawable.ic_dialog_alert);
+            builder.show();
+            return true;
+        } else {
+            // not recognised - do nothing
+            return false;
         }
     }
 

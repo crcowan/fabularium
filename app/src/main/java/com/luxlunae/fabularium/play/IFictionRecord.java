@@ -23,14 +23,15 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.RelativeSizeSpan;
 import android.text.style.StyleSpan;
 
 import com.luxlunae.fabularium.FabLogger;
+import com.luxlunae.fabularium.storage.FabulariumStorageManager;
 import com.luxlunae.glk.GLKConstants;
 
 import org.w3c.dom.Document;
@@ -39,6 +40,7 @@ import org.w3c.dom.NodeList;
 import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
 
+import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.StringReader;
@@ -310,25 +312,57 @@ public class IFictionRecord {
      * @param tmp_storage - a temporary memory buffer for transferring data to/from JNI.
      * @return TRUE if loaded the IFIDs, FALSE otherwise.
      */
+    @NonNull
+    private static String readCString(@NonNull ByteBuffer buf) {
+        if (buf.hasArray()) {
+            byte[] arr = buf.array();
+            int start = buf.arrayOffset();
+            int end = start;
+            int sz = arr.length;
+            while (end < sz && arr[end] != 0) {
+                end++;
+            }
+            return new String(arr, start, end - start, Charset.forName("UTF-8"));
+        }
+        ByteBuffer dup = buf.duplicate();
+        dup.clear();
+        byte[] chunk = new byte[Math.min(dup.remaining(), 4096)];
+        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+        while (dup.hasRemaining()) {
+            int toRead = Math.min(chunk.length, dup.remaining());
+            dup.get(chunk, 0, toRead);
+            for (int k = 0; k < toRead; k++) {
+                if (chunk[k] == 0) {
+                    baos.write(chunk, 0, k);
+                    return new String(baos.toByteArray(), Charset.forName("UTF-8"));
+                }
+            }
+            baos.write(chunk, 0, toRead);
+        }
+        return new String(baos.toByteArray(), Charset.forName("UTF-8"));
+    }
+
+    @NonNull
+    private static byte[] readBytes(@NonNull ByteBuffer buf, int length) {
+        int clamped = Math.max(0, Math.min(length, buf.capacity()));
+        byte[] out = new byte[clamped];
+        ByteBuffer dup = buf.duplicate();
+        dup.clear();
+        dup.get(out, 0, clamped);
+        return out;
+    }
+
     static boolean opLoadIFIDsFromGameFile(@NonNull IFictionRecord ifr, @NonNull ByteBuffer tmp_storage) {
         // Get the IFIDs
         // The IFID shall be a sequence of between 8 and 63 characters, each of
         // which shall be a digit, a capital letter or a hyphen.
         tmp_storage.clear();
         int i = nBabelTreaty(GET_STORY_FILE_IFID_SEL, tmp_storage);
-        if (i != NO_REPLY_RV) {
+        if (i > 0) {
             // Returns NO_REPLY_RV if no IFID could be determined
             // Otherwise finds the IFID(s) and copies them as a comma-separated list into
             // the output buffer, and then returns the number of IFIDs in the list.
-            // TODO: Make this more efficient - can we avoid allocating memory for a new String object?
-            byte[] arr = tmp_storage.array();
-            int start = tmp_storage.arrayOffset();
-            int end = start;
-            int sz = arr.length;
-            while (end < sz && arr[end] != 0) {
-                end++;
-            }
-            String t = new String(arr, start, end - start, Charset.forName("UTF-8"));
+            String t = readCString(tmp_storage);
             ifr.ifids = t.split(",");
             setTitleFromIFID(ifr);
             return true;
@@ -341,14 +375,7 @@ public class IFictionRecord {
     static boolean opGenerateIFIDForGameFile(@NonNull IFictionRecord ifr, @NonNull ByteBuffer tmp_storage) {
         tmp_storage.clear();
         if (nBabelGenerateIFID(tmp_storage)) {
-            byte[] arr = tmp_storage.array();
-            int start = tmp_storage.arrayOffset();
-            int end = start;
-            int sz = arr.length;
-            while (end < sz && arr[end] != 0) {
-                end++;
-            }
-            String t = new String(arr, start, end - start, Charset.forName("UTF-8"));
+            String t = readCString(tmp_storage);
             ifr.ifids = t.split(",");
             return true;
         } else {
@@ -486,13 +513,18 @@ public class IFictionRecord {
     static boolean opSaveCoverFromGameFile(@NonNull Context c, @NonNull IFictionRecord ifr, @NonNull ByteBuffer tmp_storage) {
         tmp_storage.clear();
         int i = nBabelTreaty(GET_STORY_FILE_COVER_SEL, tmp_storage);
-        if (i != NO_REPLY_RV && i != INVALID_USAGE_RV) {
+        if (i > 0) {
             // If there is no cover art, returns NO_REPLY_RV.
-            // If the output buffer is too small, returns IMPROPER_USAGE_RV.
+            // If the output buffer is too small, returns INVALID_USAGE_RV.
             // Otherwise, copies the cover art for the story file into the output buffer,
             // returning the size in bytes
             try {
-                saveCoverToDisk(c, tmp_storage.array(), tmp_storage.arrayOffset(), i, ifr.ifids[0]);
+                if (tmp_storage.hasArray()) {
+                    saveCoverToDisk(c, tmp_storage.array(), tmp_storage.arrayOffset(), i, ifr.ifids[0]);
+                } else {
+                    byte[] bytes = readBytes(tmp_storage, i);
+                    saveCoverToDisk(c, bytes, 0, bytes.length, ifr.ifids[0]);
+                }
             } catch (IOException e) {
                 return false;
             }
@@ -514,15 +546,16 @@ public class IFictionRecord {
     static boolean opLoadMetadataFromFile(@NonNull IFictionRecord ifr, @NonNull ByteBuffer tmp_storage) {
         tmp_storage.clear();
         int i = nBabelTreaty(GET_STORY_FILE_METADATA_SEL, tmp_storage);
-        if (i != NO_REPLY_RV && i != INVALID_USAGE_RV) {
+        if (i > 0) {
             // If there is no metadata, returns NO_REPLY_RV.
-            // If the output buffer is too small, returns IMPROPER_USAGE_RV.
+            // If the output buffer is too small, returns INVALID_USAGE_RV.
             // Otherwise copies the metadata for the story file, in "iFiction" format, to
             // the output buffer, together with a zero termination byte, and
             // returns the total number of bytes copied (including the zero
             // termination byte). Encoding must be UTF-8 Unicode.
-            // TODO: Make this more efficient - can we avoid allocating memory for a new String object?
-            String meta = new String(tmp_storage.array(), tmp_storage.arrayOffset(), i, Charset.forName("UTF-8"));
+            String meta = tmp_storage.hasArray()
+                    ? new String(tmp_storage.array(), tmp_storage.arrayOffset(), i, Charset.forName("UTF-8"))
+                    : new String(readBytes(tmp_storage, i), Charset.forName("UTF-8"));
             try {
                 return loadMetadataFromXML(ifr, meta);
             } catch (IOException e) {
@@ -582,7 +615,11 @@ public class IFictionRecord {
                     continue;
                 }
 
-                String grandChildValue = child.getFirstChild().getNodeValue();
+                Node firstChild = child.getFirstChild();
+                String grandChildValue = (firstChild != null) ? firstChild.getNodeValue() : null;
+                if (grandChildValue == null && !"description".equals(name) && !"coverart".equals(name)) {
+                    continue;
+                }
 
                 try {
                     switch (name) {
@@ -602,25 +639,25 @@ public class IFictionRecord {
                         //      <genre>, <group>, <description>, <series>, <seriesnumber>,
                         //      <forgiveness>
                         case "title":
-                            ifr.title = grandChildValue;
+                            ifr.title = HtmlEntityDecoder.decode(grandChildValue);
                             break;
                         case "author":
-                            ifr.author = grandChildValue;
+                            ifr.author = HtmlEntityDecoder.decode(grandChildValue);
                             break;
                         case "language":
-                            ifr.language = grandChildValue;
+                            ifr.language = HtmlEntityDecoder.decode(grandChildValue);
                             break;
                         case "headline":
-                            ifr.headline = grandChildValue;
+                            ifr.headline = HtmlEntityDecoder.decode(grandChildValue);
                             break;
                         case "firstpublished":
                             ifr.firstpublished = grandChildValue;
                             break;
                         case "genre":
-                            ifr.genre = grandChildValue;
+                            ifr.genre = HtmlEntityDecoder.decode(grandChildValue);
                             break;
                         case "group":
-                            ifr.group = grandChildValue;
+                            ifr.group = HtmlEntityDecoder.decode(grandChildValue);
                             break;
                         case "description":
                             StringBuilder sb = new StringBuilder();
@@ -638,13 +675,13 @@ public class IFictionRecord {
                             }
                             break;
                         case "series":
-                            ifr.series = grandChildValue;
+                            ifr.series = HtmlEntityDecoder.decode(grandChildValue);
                             break;
                         case "seriesnumber":
                             ifr.seriesnumber = Integer.parseInt(grandChildValue);
                             break;
                         case "forgiveness":
-                            ifr.forgiveness = grandChildValue;
+                            ifr.forgiveness = HtmlEntityDecoder.decode(grandChildValue);
                             break;
                         // RESOURCES
                         //      <auxiliary>
@@ -669,7 +706,10 @@ public class IFictionRecord {
                                 String grandChildName = grandChild.getNodeName().toLowerCase();
                                 switch (grandChildName) {
                                     case "url":
-                                        ifr.coverURL = grandChild.getFirstChild().getNodeValue();
+                                        Node urlNode = grandChild.getFirstChild();
+                                        if (urlNode != null) {
+                                            ifr.coverURL = urlNode.getNodeValue();
+                                        }
                                         break;
                                 }
                             }
@@ -735,19 +775,17 @@ public class IFictionRecord {
     public static void saveCoverToDisk(@NonNull Context c, @NonNull byte[] b,
                                        int offset, int length, @NonNull String ifid) throws IOException {
         // save the complete bitmap to disk
-        FileOutputStream out = null;
         Bitmap bmp = BitmapFactory.decodeByteArray(b, offset, length);
         if (bmp != null) {
             try {
-                out = new FileOutputStream(GLKConstants.getDir(c, GLKConstants.SUBDIR.GAMEDATA) + "/" + ifid + "/cover.png");
-                bmp.compress(Bitmap.CompressFormat.PNG, 100, out); // bmp is your Bitmap instance
-                // PNG is a lossless format, the compression factor (100) is ignored
-            } finally {
-                if (out != null) {
-                    out.close();
+                File coverDir = FabulariumStorageManager.resolveGameDataDir(c, ifid);
+                File coverFile = new File(coverDir, "cover.png");
+                try (FileOutputStream out = new FileOutputStream(coverFile)) {
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, out); // bmp is your Bitmap instance
                 }
+            } finally {
+                bmp.recycle();
             }
-            bmp.recycle();
         }
     }
 }

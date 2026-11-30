@@ -1,0 +1,965 @@
+package com.luxlunae.glk.compose
+
+import android.graphics.Color as AndroidColor
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.delay
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ParagraphStyle
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextIndent
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.Image
+import com.luxlunae.fabularium.prefs.CommandTranscriptInputHelper
+import com.luxlunae.glk.GLKConstants
+import com.luxlunae.glk.model.GLKModel
+import com.luxlunae.glk.repository.GlkGridPoint
+import com.luxlunae.glk.repository.GlkStyledRun
+import com.luxlunae.glk.repository.GlkTextAlignment
+import com.luxlunae.glk.repository.GlkWindowNode
+import com.luxlunae.glk.repository.TadsLinkCommand
+import kotlin.math.roundToInt
+
+private const val TAG_GLK_LINK = "GLK_LINK"
+private const val TAG_TADS_LINK = "TADS_LINK"
+
+private data class TranscriptBlock(
+    val id: String,
+    val annotatedText: AnnotatedString,
+    val tadsLinks: Map<String, TadsLinkCommand>,
+    val inlineImages: Map<String, InlineTextContent>,
+    val hasHorizontalRule: Boolean
+)
+
+/**
+ * Renders the immutable Glk 0.7.5 window tree ([GlkWindowNode]) in Compose while tracking exact
+ * viewport pixel bounds above the docked input bar.
+ */
+@Composable
+fun GlkScreenContent(
+    rootWindow: GlkWindowNode?,
+    screenBackgroundColor: Int,
+    model: GLKModel?,
+    tapWordToInsert: Boolean,
+    textBufferFontSp: Int,
+    textGridFontSp: Int,
+    leadingMultiplier: Float,
+    hyperlinkColorArgb: Int,
+    onViewportSizeChanged: (widthPx: Int, heightPx: Int) -> Unit,
+    onHyperlinkClick: (windowId: Int, linkValue: Int) -> Unit,
+    onTadsLinkClick: (windowId: Int, link: TadsLinkCommand) -> Unit,
+    onMouseClick: (windowId: Int, x: Int, y: Int) -> Unit,
+    onWordTapped: (String) -> Unit,
+    onSurfaceTap: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bgColor = remember(screenBackgroundColor) {
+        if (screenBackgroundColor != 0) Color(screenBackgroundColor) else Color.White
+    }
+    var lastSentSize by remember { mutableStateOf(IntSize.Zero) }
+    var pendingSize by remember { mutableStateOf<IntSize?>(null) }
+
+    LaunchedEffect(pendingSize) {
+        val target = pendingSize ?: return@LaunchedEffect
+        delay(140L)
+        if (target != lastSentSize) {
+            lastSentSize = target
+            onViewportSizeChanged(target.width, target.height)
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(bgColor)
+            .onSizeChanged { size ->
+                if (size.width > 0 && size.height > 0) {
+                    if (lastSentSize == IntSize.Zero) {
+                        lastSentSize = size
+                        onViewportSizeChanged(size.width, size.height)
+                    } else if (size != lastSentSize) {
+                        pendingSize = size
+                    }
+                }
+            }
+    ) {
+        if (rootWindow != null) {
+            GlkWindowTree(
+                node = rootWindow,
+                model = model,
+                tapWordToInsert = tapWordToInsert,
+                textBufferFontSp = textBufferFontSp,
+                textGridFontSp = textGridFontSp,
+                leadingMultiplier = leadingMultiplier,
+                hyperlinkColorArgb = hyperlinkColorArgb,
+                onHyperlinkClick = onHyperlinkClick,
+                onTadsLinkClick = onTadsLinkClick,
+                onMouseClick = onMouseClick,
+                onWordTapped = onWordTapped,
+                onSurfaceTap = onSurfaceTap,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
+
+@Composable
+private fun GlkWindowTree(
+    node: GlkWindowNode,
+    model: GLKModel?,
+    tapWordToInsert: Boolean,
+    textBufferFontSp: Int,
+    textGridFontSp: Int,
+    leadingMultiplier: Float,
+    hyperlinkColorArgb: Int,
+    onHyperlinkClick: (windowId: Int, linkValue: Int) -> Unit,
+    onTadsLinkClick: (windowId: Int, link: TadsLinkCommand) -> Unit,
+    onMouseClick: (windowId: Int, x: Int, y: Int) -> Unit,
+    onWordTapped: (String) -> Unit,
+    onSurfaceTap: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    when (node) {
+        is GlkWindowNode.Pair -> {
+            GlkPairPane(
+                pair = node,
+                model = model,
+                tapWordToInsert = tapWordToInsert,
+                textBufferFontSp = textBufferFontSp,
+                textGridFontSp = textGridFontSp,
+                leadingMultiplier = leadingMultiplier,
+                hyperlinkColorArgb = hyperlinkColorArgb,
+                onHyperlinkClick = onHyperlinkClick,
+                onTadsLinkClick = onTadsLinkClick,
+                onMouseClick = onMouseClick,
+                onWordTapped = onWordTapped,
+                onSurfaceTap = onSurfaceTap,
+                modifier = modifier
+            )
+        }
+        is GlkWindowNode.TextBuffer -> {
+            GlkTextBufferPane(
+                node = node,
+                model = model,
+                tapWordToInsert = tapWordToInsert,
+                baseFontSp = textBufferFontSp,
+                leadingMultiplier = leadingMultiplier,
+                hyperlinkColorArgb = hyperlinkColorArgb,
+                onHyperlinkClick = onHyperlinkClick,
+                onTadsLinkClick = onTadsLinkClick,
+                onWordTapped = onWordTapped,
+                onSurfaceTap = onSurfaceTap,
+                modifier = modifier
+            )
+        }
+        is GlkWindowNode.TextGrid -> {
+            GlkTextGridPane(
+                node = node,
+                baseFontSp = textGridFontSp,
+                hyperlinkColorArgb = hyperlinkColorArgb,
+                onHyperlinkClick = onHyperlinkClick,
+                onMouseClick = onMouseClick,
+                onSurfaceTap = onSurfaceTap,
+                modifier = modifier
+            )
+        }
+        is GlkWindowNode.Graphics -> {
+            GlkGraphicsPane(
+                node = node,
+                onMouseClick = onMouseClick,
+                onSurfaceTap = onSurfaceTap,
+                modifier = modifier
+            )
+        }
+    }
+}
+
+@Composable
+private fun GlkPairPane(
+    pair: GlkWindowNode.Pair,
+    model: GLKModel?,
+    tapWordToInsert: Boolean,
+    textBufferFontSp: Int,
+    textGridFontSp: Int,
+    leadingMultiplier: Float,
+    hyperlinkColorArgb: Int,
+    onHyperlinkClick: (windowId: Int, linkValue: Int) -> Unit,
+    onTadsLinkClick: (windowId: Int, link: TadsLinkCommand) -> Unit,
+    onMouseClick: (windowId: Int, x: Int, y: Int) -> Unit,
+    onWordTapped: (String) -> Unit,
+    onSurfaceTap: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val first = pair.first
+    val second = pair.second
+    if (first == null && second == null) return
+
+    val density = LocalDensity.current
+    val isProportional = (pair.splitType and GLKConstants.winmethod_DivisionMask) == GLKConstants.winmethod_Proportional
+    val constrainedIsFirst = pair.constrainedChildPos == 0
+    val borderColor = if (pair.borderColor != 0) Color(pair.borderColor) else Color.DarkGray
+
+    val renderChild: @Composable (GlkWindowNode, Modifier) -> Unit = { child, childModifier ->
+        GlkWindowTree(
+            node = child,
+            model = model,
+            tapWordToInsert = tapWordToInsert,
+            textBufferFontSp = textBufferFontSp,
+            textGridFontSp = textGridFontSp,
+            leadingMultiplier = leadingMultiplier,
+            hyperlinkColorArgb = hyperlinkColorArgb,
+            onHyperlinkClick = onHyperlinkClick,
+            onTadsLinkClick = onTadsLinkClick,
+            onMouseClick = onMouseClick,
+            onWordTapped = onWordTapped,
+            onSurfaceTap = onSurfaceTap,
+            modifier = childModifier
+        )
+    }
+
+    val isVertical = pair.orientation == com.luxlunae.glk.repository.GlkSplitOrientation.VERTICAL
+
+    val firstWeight: Float?
+    val secondWeight: Float?
+    val firstFixedPx: Int?
+    val secondFixedPx: Int?
+
+    if (first == null || second == null) {
+        val only = first ?: second!!
+        Box(modifier = modifier.fillMaxSize()) {
+            renderChild(only, Modifier.fillMaxSize())
+        }
+        return
+    } else if (isProportional) {
+        val ratio = (pair.splitSize / 100f).coerceIn(0.01f, 0.99f)
+        firstWeight = if (constrainedIsFirst) ratio else 1f - ratio
+        secondWeight = (1f - firstWeight).coerceAtLeast(0.01f)
+        firstFixedPx = null
+        secondFixedPx = null
+    } else if (constrainedIsFirst) {
+        // winmethod_Fixed — honor GLKPairM's measured constrained child dimension in px
+        firstWeight = null
+        secondWeight = 1f
+        firstFixedPx = (if (isVertical) first.heightPx else first.widthPx).coerceAtLeast(1)
+        secondFixedPx = null
+    } else {
+        firstWeight = 1f
+        secondWeight = null
+        firstFixedPx = null
+        secondFixedPx = (if (isVertical) second.heightPx else second.widthPx).coerceAtLeast(1)
+    }
+
+    if (isVertical) {
+        Column(modifier = modifier.fillMaxSize()) {
+            val firstMod = Modifier.fillMaxWidth().let { m ->
+                when {
+                    firstWeight != null -> m.weight(firstWeight)
+                    first is GlkWindowNode.TextGrid && first.rows > 0 ->
+                        m.heightIn(min = with(density) { firstFixedPx!!.toDp() })
+                    else -> m.height(with(density) { firstFixedPx!!.toDp() })
+                }
+            }
+            val secondMod = Modifier.fillMaxWidth().let { m ->
+                when {
+                    secondWeight != null -> m.weight(secondWeight)
+                    second is GlkWindowNode.TextGrid && second.rows > 0 ->
+                        m.heightIn(min = with(density) { secondFixedPx!!.toDp() })
+                    else -> m.height(with(density) { secondFixedPx!!.toDp() })
+                }
+            }
+            renderChild(first, firstMod)
+            if (pair.showBorder) {
+                HorizontalDivider(thickness = 1.dp, color = borderColor)
+            }
+            renderChild(second, secondMod)
+        }
+    } else {
+        Row(modifier = modifier.fillMaxSize()) {
+            val firstMod = Modifier.fillMaxHeight().let { m ->
+                firstWeight?.let { m.weight(it) } ?: m.width(with(density) { firstFixedPx!!.toDp() })
+            }
+            val secondMod = Modifier.fillMaxHeight().let { m ->
+                secondWeight?.let { m.weight(it) } ?: m.width(with(density) { secondFixedPx!!.toDp() })
+            }
+            renderChild(first, firstMod)
+            if (pair.showBorder) {
+                VerticalDivider(thickness = 1.dp, color = borderColor)
+            }
+            renderChild(second, secondMod)
+        }
+    }
+}
+
+@Composable
+private fun GlkTextBufferPane(
+    node: GlkWindowNode.TextBuffer,
+    model: GLKModel?,
+    tapWordToInsert: Boolean,
+    baseFontSp: Int,
+    leadingMultiplier: Float,
+    hyperlinkColorArgb: Int,
+    onHyperlinkClick: (windowId: Int, linkValue: Int) -> Unit,
+    onTadsLinkClick: (windowId: Int, link: TadsLinkCommand) -> Unit,
+    onWordTapped: (String) -> Unit,
+    onSurfaceTap: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val bgColor = remember(node.backgroundColor) {
+        if (node.backgroundColor != 0) Color(node.backgroundColor) else Color.White
+    }
+    val linkColor = remember(hyperlinkColorArgb) { Color(hyperlinkColorArgb) }
+
+    val blocks = remember(node.runs, node.clearGeneration, node.revision, baseFontSp, hyperlinkColorArgb) {
+        buildTranscriptBlocks(
+            runs = node.runs,
+            model = model,
+            density = density,
+            fallbackBgArgb = node.backgroundColor,
+            hyperlinkColor = linkColor,
+            baseFontSp = baseFontSp
+        )
+    }
+
+    val listState = rememberLazyListState()
+    val leadingSpacerCount = if (!node.hasShownHtml) 1 else 0
+    val anchorIndex = leadingSpacerCount + blocks.size
+    val latestAnchorIndex by rememberUpdatedState(anchorIndex)
+
+    var keepPinnedToBottom by remember(node.clearGeneration) { mutableStateOf(true) }
+    var activeAutoScrollCount by remember(node.clearGeneration) { mutableIntStateOf(0) }
+    var lastViewportHeight by remember(node.clearGeneration) { mutableIntStateOf(0) }
+
+    LaunchedEffect(listState, node.clearGeneration) {
+        snapshotFlow {
+            Triple(
+                listState.isScrollInProgress,
+                listState.canScrollForward,
+                listState.layoutInfo.viewportSize.height
+            )
+        }.collect { (scrolling, canForward, vpHeight) ->
+            if (activeAutoScrollCount == 0) {
+                if (scrolling) {
+                    keepPinnedToBottom = !canForward
+                } else if (!canForward) {
+                    keepPinnedToBottom = true
+                }
+            }
+            if (vpHeight > 0 && vpHeight != lastViewportHeight) {
+                val hadHeight = lastViewportHeight > 0
+                lastViewportHeight = vpHeight
+                if (hadHeight && keepPinnedToBottom && blocks.isNotEmpty()) {
+                    activeAutoScrollCount++
+                    try {
+                        withFrameNanos { }
+                        listState.scrollToItem(latestAnchorIndex)
+                    } finally {
+                        activeAutoScrollCount--
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(node.clearGeneration, node.revision, blocks.size) {
+        if (blocks.isNotEmpty()) {
+            activeAutoScrollCount++
+            try {
+                keepPinnedToBottom = true
+                withFrameNanos { }
+                val target = latestAnchorIndex
+                listState.animateScrollToItem(target)
+                withFrameNanos { }
+                if (listState.canScrollForward) {
+                    listState.scrollToItem(latestAnchorIndex)
+                }
+            } finally {
+                activeAutoScrollCount--
+            }
+        }
+    }
+
+    val padLeft = with(density) { node.padding.leftPx.coerceAtLeast(8).toDp() }
+    val padTop = with(density) { node.padding.topPx.coerceAtLeast(6).toDp() }
+    val padRight = with(density) { node.padding.rightPx.coerceAtLeast(8).toDp() }
+    val padBottom = with(density) { node.padding.bottomPx.coerceAtLeast(6).toDp() }
+
+    SelectionContainer(
+        modifier = modifier
+            .fillMaxSize()
+            .background(bgColor)
+    ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = padLeft, top = padTop, end = padRight, bottom = padBottom)
+        ) {
+            if (!node.hasShownHtml) {
+                // GLK convention: push initial short output cleanly toward bottom until viewport fills
+                item(key = "spacer_${node.clearGeneration}") {
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
+            }
+            items(blocks, key = { "${node.clearGeneration}_${it.id}" }) { block ->
+                if (block.hasHorizontalRule) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    )
+                }
+                if (block.annotatedText.isNotEmpty()) {
+                    var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+                    Text(
+                        text = block.annotatedText,
+                        inlineContent = block.inlineImages,
+                        style = TextStyle(
+                            fontSize = baseFontSp.sp,
+                            lineHeight = (baseFontSp * leadingMultiplier).sp
+                        ),
+                        onTextLayout = { layoutResult = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pointerInput(
+                                block.annotatedText,
+                                node.hyperlinkRequested,
+                                tapWordToInsert,
+                                node.lineRequested
+                            ) {
+                                detectTapGestures { offset ->
+                                    val layout = layoutResult ?: run {
+                                        onSurfaceTap()
+                                        return@detectTapGestures
+                                    }
+                                    val charOffset = layout.getOffsetForPosition(offset)
+                                        .coerceIn(0, (block.annotatedText.length - 1).coerceAtLeast(0))
+
+                                    val glkLinks = block.annotatedText.getStringAnnotations(
+                                        TAG_GLK_LINK,
+                                        charOffset,
+                                        charOffset
+                                    )
+                                    val linkVal = glkLinks.firstOrNull()?.item?.toIntOrNull()
+                                    if (linkVal != null && node.hyperlinkRequested) {
+                                        onHyperlinkClick(node.windowId, linkVal)
+                                        return@detectTapGestures
+                                    }
+
+                                    val tadsAnn = block.annotatedText.getStringAnnotations(
+                                        TAG_TADS_LINK,
+                                        charOffset,
+                                        charOffset
+                                    ).firstOrNull()
+                                    val tadsCmd = tadsAnn?.let { block.tadsLinks[it.item] }
+                                    if (tadsCmd != null) {
+                                        onTadsLinkClick(node.windowId, tadsCmd)
+                                        return@detectTapGestures
+                                    }
+
+                                    if (tapWordToInsert && node.lineRequested) {
+                                        val word = CommandTranscriptInputHelper.extractWordAtOffset(
+                                            block.annotatedText,
+                                            charOffset
+                                        )
+                                        if (word != null) {
+                                            onWordTapped(word)
+                                            return@detectTapGestures
+                                        }
+                                    }
+                                    onSurfaceTap()
+                                }
+                            }
+                    )
+                }
+            }
+            item(key = "bottom_anchor_${node.clearGeneration}") {
+                Spacer(modifier = Modifier.height(2.dp))
+            }
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+@Composable
+private fun GlkTextGridPane(
+    node: GlkWindowNode.TextGrid,
+    baseFontSp: Int,
+    hyperlinkColorArgb: Int,
+    onHyperlinkClick: (windowId: Int, linkValue: Int) -> Unit,
+    onMouseClick: (windowId: Int, x: Int, y: Int) -> Unit,
+    onSurfaceTap: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    val bgColor = remember(node.backgroundColor) {
+        if (node.backgroundColor != 0) Color(node.backgroundColor) else Color.White
+    }
+    val linkColor = remember(hyperlinkColorArgb) { Color(hyperlinkColorArgb) }
+
+    val padLeftDp = with(density) { node.padding.leftPx.toDp() }
+    val padTopDp = with(density) { node.padding.topPx.toDp() }
+    val padRightDp = with(density) { node.padding.rightPx.toDp() }
+    val padBottomDp = with(density) { node.padding.bottomPx.toDp() }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(bgColor)
+            .padding(start = padLeftDp, top = padTopDp, end = padRightDp, bottom = padBottomDp)
+            .pointerInput(node.windowId, node.mouseRequested, node.hyperlinkRequested, node.cols, node.rows, node.hyperlinks) {
+                detectTapGestures { offset ->
+                    val w = size.width
+                    val h = size.height
+                    if (w > 0 && h > 0 && node.cols > 0 && node.rows > 0) {
+                        val col = ((offset.x / w) * node.cols).toInt().coerceIn(0, node.cols - 1)
+                        val row = ((offset.y / h) * node.rows).toInt().coerceIn(0, node.rows - 1)
+                        val linkVal = node.hyperlinks[GlkGridPoint(row, col)]
+                        if (linkVal != null && node.hyperlinkRequested) {
+                            onHyperlinkClick(node.windowId, linkVal)
+                            return@detectTapGestures
+                        }
+                        if (node.mouseRequested) {
+                            onMouseClick(node.windowId, col, row)
+                            return@detectTapGestures
+                        }
+                    }
+                    onSurfaceTap()
+                }
+            }
+    ) {
+        val availWidthPx = (constraints.maxWidth - node.padding.leftPx - node.padding.rightPx).coerceAtLeast(1)
+        val targetCols = maxOf(
+            node.cols,
+            node.lines.maxOfOrNull { it.plainText.length } ?: 0
+        ).coerceAtLeast(1)
+
+        // Ensure all grid columns fit horizontally without truncating right-aligned Score/Moves text
+        val fittedFontSp = remember(targetCols, availWidthPx, baseFontSp) {
+            val probe = "M".repeat(targetCols)
+            val measuredW = textMeasurer.measure(
+                text = probe,
+                style = TextStyle(
+                    fontSize = baseFontSp.sp,
+                    fontFamily = FontFamily.Monospace
+                ),
+                maxLines = 1,
+                softWrap = false
+            ).size.width
+            if (measuredW > availWidthPx && measuredW > 0) {
+                (baseFontSp * (availWidthPx.toFloat() / measuredW.toFloat()) * 0.99f).coerceAtLeast(7f)
+            } else {
+                baseFontSp.toFloat()
+            }
+        }
+
+        val gridTextStyle = remember(fittedFontSp) {
+            TextStyle(
+                fontSize = fittedFontSp.sp,
+                fontFamily = FontFamily.Monospace,
+                lineHeight = (fittedFontSp * 1.25f).sp,
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                lineHeightStyle = LineHeightStyle(
+                    alignment = LineHeightStyle.Alignment.Center,
+                    trim = LineHeightStyle.Trim.None
+                )
+            )
+        }
+
+        Column(modifier = Modifier.fillMaxWidth()) {
+            node.lines.forEach { line ->
+                val rowBgColor = remember(line, node.backgroundColor, bgColor) {
+                    val first = line.runs.firstOrNull()
+                    if (first != null && line.runs.all { it.isReverse == first.isReverse && it.backgroundColor == first.backgroundColor && it.textColor == first.textColor }) {
+                        val rawFg = if (first.textColor != 0) first.textColor else AndroidColor.BLACK
+                        val rawBg = if (first.backgroundColor != 0) first.backgroundColor else node.backgroundColor
+                        Color(if (first.isReverse) rawFg else rawBg)
+                    } else {
+                        bgColor
+                    }
+                }
+                val annotatedLine = remember(line, node.backgroundColor, linkColor) {
+                    buildAnnotatedString {
+                        for (run in line.runs) {
+                            val rawFg = if (run.textColor != 0) run.textColor else AndroidColor.BLACK
+                            val rawBg = if (run.backgroundColor != 0) run.backgroundColor else node.backgroundColor
+                            val fg = if (run.isReverse) rawBg else rawFg
+                            val bg = if (run.isReverse) rawFg else rawBg
+                            val hasLink = run.hyperlinkValue != null
+                            pushStyle(
+                                SpanStyle(
+                                    color = if (hasLink) linkColor else Color(fg),
+                                    background = Color(bg),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = if (run.isBold) FontWeight.Bold else FontWeight.Normal,
+                                    fontStyle = if (run.isItalic) FontStyle.Italic else FontStyle.Normal,
+                                    textDecoration = if (hasLink) TextDecoration.Underline else null
+                                )
+                            )
+                            append(run.text)
+                            pop()
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(rowBgColor)
+                        .padding(vertical = 2.dp)
+                ) {
+                    Text(
+                        text = annotatedLine,
+                        style = gridTextStyle,
+                        softWrap = false,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlkGraphicsPane(
+    node: GlkWindowNode.Graphics,
+    onMouseClick: (windowId: Int, x: Int, y: Int) -> Unit,
+    onSurfaceTap: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bgColor = remember(node.backgroundColor) {
+        if (node.backgroundColor != 0) Color(node.backgroundColor) else Color.White
+    }
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    val imageBitmap = remember(node.bitmap, node.revision) {
+        node.bitmap?.takeIf { !it.isRecycled }?.asImageBitmap()
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(bgColor)
+            .onSizeChanged { boxSize = it }
+            .pointerInput(node.windowId, node.mouseRequested, node.widthGlk, node.heightGlk) {
+                detectTapGestures { offset ->
+                    if (node.mouseRequested && boxSize.width > 0 && boxSize.height > 0) {
+                        val glkX = if (node.widthGlk > 0) {
+                            ((offset.x / boxSize.width) * node.widthGlk).roundToInt()
+                        } else {
+                            offset.x.roundToInt()
+                        }
+                        val glkY = if (node.heightGlk > 0) {
+                            ((offset.y / boxSize.height) * node.heightGlk).roundToInt()
+                        } else {
+                            offset.y.roundToInt()
+                        }
+                        onMouseClick(node.windowId, glkX, glkY)
+                    } else {
+                        onSurfaceTap()
+                    }
+                }
+            }
+    ) {
+        if (imageBitmap != null) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawImage(
+                    image = imageBitmap,
+                    dstOffset = IntOffset.Zero,
+                    dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt())
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Splits transcript [GlkStyledRun] items into compact paragraph/line blocks so
+ * [androidx.compose.foundation.lazy.LazyColumn] recycles smoothly and auto-scrolls reliably
+ * to show new game responses above the input dock.
+ */
+internal object GlkTranscriptChunker {
+    private const val MAX_LINES_PER_CHUNK = 4
+    private const val MAX_CHARS_BEFORE_FLUSH = 180
+
+    fun chunkRuns(runs: List<GlkStyledRun>): List<List<GlkStyledRun>> {
+        if (runs.isEmpty()) return emptyList()
+
+        val fragments = mutableListOf<GlkStyledRun>()
+        for (run in runs) {
+            if (run.inlineImageId != null || run.text.isEmpty() || !run.text.contains('\n')) {
+                fragments.add(run)
+                continue
+            }
+            val text = run.text
+            var start = 0
+            var firstSeg = true
+            while (start < text.length) {
+                val nlIdx = text.indexOf('\n', start)
+                val end = if (nlIdx >= 0) nlIdx + 1 else text.length
+                val slice = text.substring(start, end)
+                fragments.add(
+                    run.copy(
+                        text = slice,
+                        isHorizontalRule = if (firstSeg) run.isHorizontalRule else false
+                    )
+                )
+                firstSeg = false
+                start = end
+            }
+        }
+
+        val chunks = mutableListOf<MutableList<GlkStyledRun>>()
+        var current = mutableListOf<GlkStyledRun>()
+        var lineCount = 0
+        var charCount = 0
+        var hasNonNewlineTextOrMedia = false
+
+        fun flushCurrent() {
+            if (current.isNotEmpty()) {
+                chunks.add(current)
+                current = mutableListOf()
+                lineCount = 0
+                charCount = 0
+                hasNonNewlineTextOrMedia = false
+            }
+        }
+
+        for (frag in fragments) {
+            current.add(frag)
+            charCount += frag.text.length
+            if (frag.inlineImageId != null || frag.isHorizontalRule || frag.text.any { it != '\n' }) {
+                hasNonNewlineTextOrMedia = true
+            }
+            if (frag.text.endsWith('\n')) {
+                lineCount++
+                val isBlankLineBreak = frag.text == "\n" && hasNonNewlineTextOrMedia
+                val readyForFlush = lineCount >= 2 || hasNonNewlineTextOrMedia
+                if (readyForFlush && (lineCount >= MAX_LINES_PER_CHUNK || charCount >= MAX_CHARS_BEFORE_FLUSH || isBlankLineBreak)) {
+                    flushCurrent()
+                }
+            }
+        }
+        flushCurrent()
+
+        if (chunks.size <= 1) return chunks
+
+        // Strip 1 trailing '\n' on non-final chunks because each LazyColumn item already
+        // renders on its own row below the previous item.
+        return chunks.mapIndexed { idx, chunk ->
+            if (idx < chunks.lastIndex) {
+                stripOneTrailingNewline(chunk)
+            } else {
+                chunk
+            }
+        }.filter { it.isNotEmpty() }
+    }
+
+    private fun stripOneTrailingNewline(chunk: MutableList<GlkStyledRun>): List<GlkStyledRun> {
+        for (i in chunk.indices.reversed()) {
+            val r = chunk[i]
+            if (r.text.isEmpty() && r.inlineImageId == null) continue
+            if (r.text.endsWith('\n')) {
+                val stripped = r.text.dropLast(1)
+                if (stripped.isEmpty() && r.inlineImageId == null && !r.isHorizontalRule) {
+                    chunk.removeAt(i)
+                } else {
+                    chunk[i] = r.copy(text = stripped)
+                }
+            }
+            break
+        }
+        return chunk
+    }
+}
+
+private fun buildTranscriptBlocks(
+    runs: List<GlkStyledRun>,
+    model: GLKModel?,
+    density: androidx.compose.ui.unit.Density,
+    fallbackBgArgb: Int,
+    hyperlinkColor: Color,
+    baseFontSp: Int
+): List<TranscriptBlock> {
+    val chunks = GlkTranscriptChunker.chunkRuns(runs)
+    if (chunks.isEmpty()) return emptyList()
+
+    return chunks.mapIndexed { chunkIndex, chunkRuns ->
+        val tadsMap = mutableMapOf<String, TadsLinkCommand>()
+        val inlineImages = mutableMapOf<String, InlineTextContent>()
+        var hasHr = false
+
+        val annotated = buildAnnotatedString {
+            var idx = 0
+            for (run in chunkRuns) {
+                if (run.isHorizontalRule) {
+                    hasHr = true
+                }
+                val imgId = run.inlineImageId
+                if (imgId != null && model != null) {
+                    val bmp = runCatching { model.mResourceMgr.getImage(imgId, 0, 0, true)?.bitmap }.getOrNull()
+                    if (bmp != null) {
+                        val inlineKey = "img_${chunkIndex}_$idx"
+                        val wSp = with(density) { bmp.width.coerceAtLeast(16).toSp() }
+                        val hSp = with(density) { bmp.height.coerceAtLeast(16).toSp() }
+                        inlineImages[inlineKey] = InlineTextContent(
+                            Placeholder(
+                                width = wSp,
+                                height = hSp,
+                                placeholderVerticalAlign = PlaceholderVerticalAlign.TextBottom
+                            )
+                        ) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        appendInlineContent(inlineKey, "[image]")
+                        idx++
+                        continue
+                    }
+                }
+
+                val textContent = run.text
+                if (textContent.isEmpty()) {
+                    idx++
+                    continue
+                }
+
+                val rawFg = if (run.textColor != 0) run.textColor else GLKConstants.GLK_DEFAULT_TEXT_COLOUR
+                val rawBg = when {
+                    run.backgroundColor != 0 -> run.backgroundColor
+                    run.isReverse -> fallbackBgArgb
+                    else -> 0
+                }
+                val fgColor = if (run.isReverse && rawBg != 0) Color(rawBg) else Color(rawFg)
+                val bgColor = when {
+                    run.isReverse -> Color(rawFg)
+                    rawBg != 0 -> Color(rawBg)
+                    else -> Color.Unspecified
+                }
+
+                val isLink = run.hyperlinkValue != null || run.tadsLink != null
+                val fontSize = if (run.textSizePx > 0f) {
+                    with(density) { run.textSizePx.toSp() }
+                } else {
+                    baseFontSp.sp
+                }
+
+                val align = when (run.alignment) {
+                    GlkTextAlignment.CENTER -> TextAlign.Center
+                    GlkTextAlignment.OPPOSITE -> TextAlign.End
+                    GlkTextAlignment.NORMAL -> TextAlign.Start
+                }
+                val hasParagraphStyle = run.alignment != GlkTextAlignment.NORMAL ||
+                    run.firstLineMarginPx != 0 ||
+                    run.restLineMarginPx != 0
+
+                if (hasParagraphStyle) {
+                    val firstSp = with(density) { (run.firstLineMarginPx + run.restLineMarginPx).coerceAtLeast(0).toSp() }
+                    val restSp = with(density) { run.restLineMarginPx.coerceAtLeast(0).toSp() }
+                    pushStyle(
+                        ParagraphStyle(
+                            textAlign = align,
+                            textIndent = TextIndent(firstLine = firstSp, restLine = restSp)
+                        )
+                    )
+                }
+
+                run.hyperlinkValue?.let { v ->
+                    pushStringAnnotation(TAG_GLK_LINK, v.toString())
+                }
+                run.tadsLink?.let { cmd ->
+                    val key = "${chunkIndex}_$idx"
+                    tadsMap[key] = cmd
+                    pushStringAnnotation(TAG_TADS_LINK, key)
+                }
+
+                pushStyle(
+                    SpanStyle(
+                        color = if (isLink) hyperlinkColor else fgColor,
+                        background = bgColor,
+                        fontSize = fontSize,
+                        fontFamily = if (run.isMonospace) FontFamily.Monospace else FontFamily.Serif,
+                        fontWeight = if (run.isBold) FontWeight.Bold else FontWeight.Normal,
+                        fontStyle = if (run.isItalic) FontStyle.Italic else FontStyle.Normal,
+                        textDecoration = if (isLink) TextDecoration.Underline else null
+                    )
+                )
+                append(textContent)
+                pop()
+
+                if (run.tadsLink != null) pop()
+                if (run.hyperlinkValue != null) pop()
+                if (hasParagraphStyle) pop()
+                idx++
+            }
+        }
+
+        TranscriptBlock(
+            id = "blk_$chunkIndex",
+            annotatedText = annotated,
+            tadsLinks = tadsMap,
+            inlineImages = inlineImages,
+            hasHorizontalRule = hasHr
+        )
+    }
+}

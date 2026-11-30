@@ -1,0 +1,5 @@
+### STRICT NON-NEGOTIABLE GUARDRAILS
+1. **Zero Interpreter Damage:** Do NOT modify the game execution logic, parsers, or virtual machine behavior inside `app/src/main/jni/garglk/` or `jni/utilities/`. Only make minimal compiler/header/flag adjustments if strictly required to compile under modern NDK/Clang.
+2. **Preserve Glk 0.7.5 Fidelity:** All Glk window types (text buffer, text grid/status bar, graphics), styles, and events (`evtype_LineInput`, `evtype_CharInput`, `evtype_Timer`, `evtype_MouseInput`) must remain spec-compliant.
+3. **Lightweight Stack:** Prioritize modern Kotlin, Coroutines/StateFlow, and Jetpack Compose. Avoid heavy third-party frameworks or unnecessary dependencies.
+4. **Gated Execution:** Complete and verify ONE phase at a time. Do not begin Phase 2 until Phase 1 compiles cleanly with `./gradlew assembleDebug`.

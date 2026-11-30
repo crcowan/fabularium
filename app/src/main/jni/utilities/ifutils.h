@@ -19,7 +19,8 @@
  */
 
 /* Load the main function dynamically */
-typedef void* (*p_main)();
+typedef int (*p_main)(int, const char **);
 
 /* Send all exit calls to our custom exit handler */
+extern void __wrap_exit(int status);
 #define exit(x) __wrap_exit(x)

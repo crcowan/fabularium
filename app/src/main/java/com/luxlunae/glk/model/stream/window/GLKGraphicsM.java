@@ -23,11 +23,13 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
 import android.graphics.RectF;
-import android.support.annotation.ColorInt;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
+import androidx.annotation.ColorInt;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import android.util.DisplayMetrics;
 
 import com.luxlunae.glk.GLKLogger;
@@ -35,18 +37,67 @@ import com.luxlunae.glk.GLKUtils;
 import com.luxlunae.glk.model.GLKDrawable;
 
 public class GLKGraphicsM extends GLKNonPairM {
+    public static final class SnapshotBuffer {
+        @Nullable
+        public Bitmap bitmap;
+        @Nullable
+        public Canvas canvas;
+    }
+
+    private final Object mBitmapLock = new Object();
+    private final Paint mFillPaint = new Paint();
+    private final Paint mErasePaint = new Paint();
     private Bitmap mBufferedBitmap;
     private Canvas mBufferedCanvas;
     private boolean mIsMouseRequested = false;
     @Nullable
     private Integer mPendingBGColor = null;
+    private long mContentRevision = 0L;
 
     private GLKGraphicsM(@NonNull GLKGraphicsBuilder builder) {
         super(builder);
+        mFillPaint.setAntiAlias(false);
+        mFillPaint.setStyle(Paint.Style.FILL);
+        mErasePaint.setAntiAlias(false);
+        mErasePaint.setStyle(Paint.Style.FILL);
+        mErasePaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
     }
 
     public Bitmap getBitmap() {
-        return mBufferedBitmap;
+        synchronized (mBitmapLock) {
+            return mBufferedBitmap;
+        }
+    }
+
+    public long getContentRevision() {
+        return mContentRevision;
+    }
+
+    public boolean copySnapshotInto(@NonNull SnapshotBuffer target, @NonNull Paint srcPaint) {
+        synchronized (mBitmapLock) {
+            if (mBufferedBitmap == null || mBufferedBitmap.isRecycled()) {
+                return false;
+            }
+            int w = mBufferedBitmap.getWidth();
+            int h = mBufferedBitmap.getHeight();
+            if (w <= 0 || h <= 0) {
+                return false;
+            }
+            Bitmap.Config cfg = mBufferedBitmap.getConfig();
+            if (cfg == null) {
+                cfg = Bitmap.Config.ARGB_8888;
+            }
+            if (target.bitmap == null || target.bitmap.isRecycled()
+                    || target.bitmap.getWidth() != w
+                    || target.bitmap.getHeight() != h
+                    || target.bitmap.getConfig() != cfg
+                    || target.canvas == null) {
+                target.bitmap = Bitmap.createBitmap(w, h, cfg);
+                target.canvas = new Canvas(target.bitmap);
+            }
+            target.canvas.drawBitmap(mBufferedBitmap, 0f, 0f, srcPaint);
+            return true;
+        }
     }
 
     public boolean mouseRequested() {
@@ -69,28 +120,39 @@ public class GLKGraphicsM extends GLKNonPairM {
     }
 
     public void fillRect(@NonNull Rect rectPx, @ColorInt int colour) {
+        fillRect(rectPx.left, rectPx.top, rectPx.right, rectPx.bottom, colour);
+    }
+
+    public void fillRect(int leftPx, int topPx, int rightPx, int bottomPx, @ColorInt int colour) {
         // Draw a rectangle with the given colour
         // again we have to ensure top 8 bits are set...!!
-        if (mBufferedCanvas == null) {
-            GLKLogger.error("GLKGraphicsM: fillRect called when buffered bitmap is null.");
-            return;
+        synchronized (mBitmapLock) {
+            if (mBufferedCanvas == null) {
+                GLKLogger.error("GLKGraphicsM: fillRect called when buffered bitmap is null.");
+                return;
+            }
+            mFillPaint.setColor(colour | 0xFF000000);
+            mBufferedCanvas.drawRect((float) leftPx, (float) topPx, (float) rightPx, (float) bottomPx, mFillPaint);
+            mContentRevision++;
+            mModifierFlags.add(ModifierFlag.FLAG_CONTENT_CHANGED);
         }
-        Paint p = new Paint();
-        p.setColor(colour | 0xFF000000);
-        mBufferedCanvas.drawRect(rectPx, p);
-        mModifierFlags.add(ModifierFlag.FLAG_CONTENT_CHANGED);
     }
 
     public void eraseRect(@NonNull Rect rectPx) {
+        eraseRect(rectPx.left, rectPx.top, rectPx.right, rectPx.bottom);
+    }
+
+    public void eraseRect(int leftPx, int topPx, int rightPx, int bottomPx) {
         // Draw a rectangle with the background colour
-        if (mBufferedCanvas == null) {
-            GLKLogger.error("GLKGraphicsM: eraseRect called when buffered bitmap is null.");
-            return;
+        synchronized (mBitmapLock) {
+            if (mBufferedCanvas == null) {
+                GLKLogger.error("GLKGraphicsM: eraseRect called when buffered bitmap is null.");
+                return;
+            }
+            mBufferedCanvas.drawRect((float) leftPx, (float) topPx, (float) rightPx, (float) bottomPx, mErasePaint);
+            mContentRevision++;
+            mModifierFlags.add(ModifierFlag.FLAG_CONTENT_CHANGED);
         }
-        Paint p = new Paint();
-        p.setColor(Color.TRANSPARENT);
-        mBufferedCanvas.drawRect(rectPx, p);
-        mModifierFlags.add(ModifierFlag.FLAG_CONTENT_CHANGED);
     }
 
     @Override
@@ -104,9 +166,12 @@ public class GLKGraphicsM extends GLKNonPairM {
         }
 
         // Clear the backing bitmaps
-        if (mBufferedBitmap != null) {
-            mBufferedBitmap.eraseColor(Color.TRANSPARENT);
-            mModifierFlags.add(ModifierFlag.FLAG_CONTENT_CHANGED);
+        synchronized (mBitmapLock) {
+            if (mBufferedBitmap != null) {
+                mBufferedBitmap.eraseColor(Color.TRANSPARENT);
+                mContentRevision++;
+                mModifierFlags.add(ModifierFlag.FLAG_CONTENT_CHANGED);
+            }
         }
     }
 
@@ -125,70 +190,76 @@ public class GLKGraphicsM extends GLKNonPairM {
         mWidthGLK = GLKUtils.pxToDp(mWidthGLK_PX, dm);
         mHeightGLK = GLKUtils.pxToDp(mHeightGLK_PX, dm);
 
-        // Clear the portion of the bitmap that has just been covered or uncovered to the
-        // window's current background colour.
-        int old_height = 0;
-        int old_width = 0;
+        synchronized (mBitmapLock) {
+            // Clear the portion of the bitmap that has just been covered or uncovered to the
+            // window's current background colour.
+            int old_height = 0;
+            int old_width = 0;
 
-        if (mBufferedBitmap != null) {
-            old_height = mBufferedBitmap.getHeight();
-            old_width = mBufferedBitmap.getWidth();
-        }
-
-        // Create a new backing bitmap and, if necessary, copy of the bit of the old
-        // bitmap that is still visible
-        if ((mHeightGLK_PX != old_height || mWidthGLK_PX != old_width) && (mHeightGLK_PX > 0 && mWidthGLK_PX > 0)) {
-            Bitmap tmpBitmap = Bitmap.createBitmap(mWidthGLK_PX, mHeightGLK_PX, Bitmap.Config.ARGB_8888);
-            Canvas tmpCanvas = new Canvas(tmpBitmap);
-            tmpBitmap.eraseColor(Color.TRANSPARENT);
             if (mBufferedBitmap != null) {
-                int min_w = Math.min(mWidthGLK_PX, old_width);
-                int min_h = Math.min(mHeightGLK_PX, old_height);
-                Rect src = new Rect(0, 0, min_w, min_h);
-                RectF dest = new RectF(0, 0, min_w, min_h);
-                tmpCanvas.drawBitmap(mBufferedBitmap, src, dest, null);
-                mBufferedBitmap.recycle();
+                old_height = mBufferedBitmap.getHeight();
+                old_width = mBufferedBitmap.getWidth();
             }
-            mBufferedBitmap = tmpBitmap;
-            mBufferedCanvas = tmpCanvas;
-            mModifierFlags.add(ModifierFlag.FLAG_CONTENT_CHANGED);
+
+            // Create a new backing bitmap and, if necessary, copy of the bit of the old
+            // bitmap that is still visible
+            if ((mHeightGLK_PX != old_height || mWidthGLK_PX != old_width) && (mHeightGLK_PX > 0 && mWidthGLK_PX > 0)) {
+                Bitmap tmpBitmap = Bitmap.createBitmap(mWidthGLK_PX, mHeightGLK_PX, Bitmap.Config.ARGB_8888);
+                Canvas tmpCanvas = new Canvas(tmpBitmap);
+                tmpBitmap.eraseColor(Color.TRANSPARENT);
+                if (mBufferedBitmap != null) {
+                    int min_w = Math.min(mWidthGLK_PX, old_width);
+                    int min_h = Math.min(mHeightGLK_PX, old_height);
+                    Rect src = new Rect(0, 0, min_w, min_h);
+                    RectF dest = new RectF(0, 0, min_w, min_h);
+                    tmpCanvas.drawBitmap(mBufferedBitmap, src, dest, null);
+                    mBufferedBitmap.recycle();
+                }
+                mBufferedBitmap = tmpBitmap;
+                mBufferedCanvas = tmpCanvas;
+                mContentRevision++;
+                mModifierFlags.add(ModifierFlag.FLAG_CONTENT_CHANGED);
+            }
         }
     }
 
     public void drawPicture(@NonNull GLKDrawable img, int leftPx, int topPx, boolean autoresize) {
         // N.B. Unless autoresize is enabled, anything outside of the drawable part of the
         // window (including margins) is clipped.
-        if (mBufferedCanvas == null) {
-            GLKLogger.error("GLKGraphicsM: drawPicture called when buffered bitmap is null.");
-            return;
-        }
-
-        if (autoresize) {
-            Rect rectPx = img.getBounds();
-            if (rectPx.width() > mWidthGLK_PX) {
-                // Resize the image if it doesn't fit into the available window's space
-                // strictly speaking we shouldn't need to do this, but many games don't
-                // calculate dimensions properly
-                float factor = (float) mWidthGLK_PX / (float) rectPx.width();
-                rectPx.right = (int) ((float) rectPx.right * factor);
-                rectPx.bottom = (int) ((float) rectPx.bottom * factor);
-                img.setBounds(rectPx);
-
-                // Some games may provide a negative or positive leftPx value for large images
-                // (e.g. Beyond). This will lead to either the left or right part of the image
-                // being cropped, when the image width exceeds the window width. To ensure that
-                // doesn't happen, we need to zero out the leftPx value. We also double-check
-                // to ensure the top coordinate is within the window bounds.
-                leftPx = 0;
-                topPx = Math.max(topPx, 0);
+        synchronized (mBitmapLock) {
+            if (mBufferedCanvas == null) {
+                GLKLogger.error("GLKGraphicsM: drawPicture called when buffered bitmap is null.");
+                return;
             }
-        }
 
-        mBufferedCanvas.save();
-        mBufferedCanvas.translate(leftPx, topPx);
-        img.draw(mBufferedCanvas);
-        mBufferedCanvas.restore();
-        mModifierFlags.add(ModifierFlag.FLAG_CONTENT_CHANGED);
+            if (autoresize) {
+                Rect rectPx = img.getBounds();
+                if (rectPx.width() > mWidthGLK_PX) {
+                    // Resize the image if it doesn't fit into the available window's space
+                    // strictly speaking we shouldn't need to do this, but many games don't
+                    // calculate dimensions properly
+                    float factor = (float) mWidthGLK_PX / (float) rectPx.width();
+                    rectPx.right = (int) ((float) rectPx.right * factor);
+                    rectPx.bottom = (int) ((float) rectPx.bottom * factor);
+                    img.setBounds(rectPx);
+
+                    // Some games may provide a negative or positive leftPx value for large images
+                    // (e.g. Beyond). This will lead to either the left or right part of the image
+                    // being cropped, when the image width exceeds the window width. To ensure that
+                    // doesn't happen, we need to zero out the leftPx value. We also double-check
+                    // to ensure the top coordinate is within the window bounds.
+                    leftPx = 0;
+                    topPx = Math.max(topPx, 0);
+                }
+            }
+
+            mBufferedCanvas.save();
+            mBufferedCanvas.translate(leftPx, topPx);
+            img.draw(mBufferedCanvas);
+            mBufferedCanvas.restore();
+            mContentRevision++;
+            mModifierFlags.add(ModifierFlag.FLAG_CONTENT_CHANGED);
+        }
     }
 
     @Override

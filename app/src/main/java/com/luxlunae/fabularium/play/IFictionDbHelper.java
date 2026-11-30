@@ -25,13 +25,14 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.provider.BaseColumns;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
-import android.support.v4.app.Fragment;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.fragment.app.Fragment;
 import android.widget.Toast;
 
 import com.luxlunae.fabularium.AsyncProgressFragment;
 import com.luxlunae.fabularium.FabLogger;
+import com.luxlunae.fabularium.storage.FabulariumStorageManager;
 import com.luxlunae.glk.GLKConstants;
 
 import java.io.File;
@@ -155,97 +156,130 @@ public class IFictionDbHelper extends SQLiteOpenHelper implements AsyncProgressF
                                        @NonNull ByteBuffer bbTemp, @Nullable Fragment fr) {
         // if fr is not null, we prompt user for unrecognised formats
         if (file.isDirectory()) {
-            for (File child : file.listFiles()) {
-                addGameMetaData(c, child, dbHelper, bbTemp, fr);
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    addGameMetaData(c, child, dbHelper, bbTemp, fr);
+                }
             }
         } else {
+            if (!file.isFile() || file.length() <= 0L) {
+                return;
+            }
             FabLogger.debug("Scanning '" + file.getPath() + "' ...");
 
             String name = file.getName();
-            String[] split_path = name.split("\\.");
-            String ext = (split_path.length > 1) ? split_path[1].toLowerCase() : "";
+            int dot = name.lastIndexOf('.');
+            String ext = (dot > 0 && dot < name.length() - 1)
+                    ? name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT)
+                    : "";
 
             final IFictionRecord ifr = new IFictionRecord();
             ifr.file_path = file.getPath();
-            ifr.title = split_path[0];
+            ifr.title = (dot > 0) ? name.substring(0, dot) : name;
 
-            // FIXME:
-            // if (ext.toLowerCase().equals("da1")) {
-            // Looks like we've got an AGT package,
-            // try to convert to AGX if this hasn't been done already
-            //     String path2 = ifr.file_path.substring(0, ifr.file_path.length() - ext.length() - 1);
-            //     File agxFile = new File(path2 + ".agx");
-            //     if (!agxFile.exists()) {
-            //         Logger.debug("\tConverting " + path2 + " to AGX and skipping.");
-            //         if (RunProgramService.agt2agx(path2)) {
-            //             continue;
-            //         }
-            //     }
-            // }
+            synchronized (IFictionRecord.class) {
+                try {
+                    // Initialise Babel library with this game
+                    // (note this call also sets the game format)
+                    if (!IFictionRecord.startOps(ifr)) {
+                        FabLogger.error("  => Could not initialise Babel library (try adding manually?)");
+                        return;
+                    }
 
-            // Initialise Babel library with this game
-            // (note this call also sets the game format)
-            if (!IFictionRecord.startOps(ifr)) {
-                FabLogger.error("  => Could not initialise Babel library (try adding manually?)");
-                IFictionRecord.stopOps();
-                return;
-            }
+                    // Try to work out whether this is a valid game or not.
+                    // If it doesn't seem to be valid, then don't add it to the database.
+                    FabLogger.debug("  => " + ifr.format + (ifr.isFormatAuthoritative ? " (authoritative)" : ""));
+                    if (!IFictionRecord.isPlayableStory(ifr, ext)) {
+                        FabLogger.error("  => Appears this is not a playable story (if you disagree, try adding it manually).");
+                        return;
+                    }
 
-            // Try to work out whether this is a valid game or not.
-            // If it doesn't seem to be valid, then don't add it to the database.
-            FabLogger.debug("  => " + ifr.format + (ifr.isFormatAuthoritative ? " (authoritative)" : ""));
-            if (!IFictionRecord.isPlayableStory(ifr, ext)) {
-                FabLogger.error("  => Appears this is not a playable story (if you disagree, try adding it manually).");
-                IFictionRecord.stopOps();
-                return;
-            }
+                    // Load IFID information.
+                    if (!IFictionRecord.opLoadIFIDsFromGameFile(ifr, bbTemp) || ifr.ifids == null || ifr.ifids.length == 0) {
+                        FabLogger.error("  => Babel could not load / generate game file IFIDs.");
+                        return;
+                    }
 
-            // Load IFID information.
-            if (!IFictionRecord.opLoadIFIDsFromGameFile(ifr, bbTemp)) {
-                FabLogger.error("  => Babel could not load / generate game file IFIDs.");
-                IFictionRecord.stopOps();
-                return;
-            }
+                    // Create the game data directory for this game
+                    File gameDataDir;
+                    try {
+                        gameDataDir = FabulariumStorageManager.resolveGameDataDir(c, ifr.ifids[0]);
+                    } catch (@NonNull IOException | SecurityException e) {
+                        FabLogger.error("  => Could not create game data directory for " + ifr.ifids[0] +
+                                ". Please check you have granted file read/write permissions and try again. If you have overridden the default paths in your settings, also check that Fabularium has read/write access to that path.");
+                        return;
+                    }
 
-            // Create the game data directory for this game
-            String gameDir;
-            try {
-                gameDir = GLKConstants.getDir(c, GLKConstants.SUBDIR.GAMEDATA) + "/" + ifr.ifids[0] + "/";
-            } catch (@NonNull IOException | SecurityException e) {
-                FabLogger.error("  => Could not create game data directory for " + ifr.ifids[0] +
-                        ". Please check you have granted file read/write permissions and try again. If you have overridden the default paths in your settings, also check that Fabularium has read/write access to that path.");
-                IFictionRecord.stopOps();
-                return;
-            }
+                    // Attempt to load metadata/cover image from the database trying each of the IFIDs
+                    // until one works. If none of the IFIDs are already in the database, try to load the
+                    // metadata/cover image from the underlying file instead.
+                    SQLiteDatabase db = dbHelper.getWritableDatabase();
+                    try {
+                        boolean metadataInDatabase = get(ifr, db);
+                        if (!metadataInDatabase) {
+                            IFictionRecord.opLoadMetadataFromFile(ifr, bbTemp);
+                        }
 
-            // Attempt to load metadata/cover image from the database trying each of the IFIDs
-            // until one works. If none of the IFIDs are already in the database, try to load the
-            // metadata/cover image from the underlying file instead.
-            SQLiteDatabase db = dbHelper.getWritableDatabase();
-            boolean metadataInDatabase = get(ifr, db);
-            if (!metadataInDatabase) {
-                IFictionRecord.opLoadMetadataFromFile(ifr, bbTemp);
-            }
+                        // Is the cover already saved to disk?  If not, attempt to extract it from the file.
+                        File f = new File(gameDataDir, "cover.png");
+                        if (!f.exists()) {
+                            IFictionRecord.opSaveCoverFromGameFile(c, ifr, bbTemp);
+                        }
 
-            // Is the cover already saved to disk?  If not, attempt to extract it from the file.
-            File f = new File(gameDir + "cover.png");
-            if (!f.exists()) {
-                IFictionRecord.opSaveCoverFromGameFile(c, ifr, bbTemp);
-            }
-            IFictionRecord.stopOps();
-
-            // If we've got to this point, we know we have a valid game (format is
-            // recognised and not null), so just ensure that the basic fields are set
-            // and then add it to the list.
-            if (!metadataInDatabase) {
-                // Save it back into the database
-                put(ifr, db);
-                FabLogger.debug("  => Appears to be a valid game - saved metadata back to database!");
-                if (fr != null) {
-                    Toast.makeText(fr.getContext(), "Saved metadata (babel says game format is '" + ifr.format + "')", Toast.LENGTH_SHORT).show();
+                        // If we've got to this point, we know we have a valid game (format is
+                        // recognised and not null), so just ensure that the basic fields are set
+                        // and then add it to the list.
+                        if (!metadataInDatabase) {
+                            // Save it back into the database
+                            put(ifr, db);
+                            FabLogger.debug("  => Appears to be a valid game - saved metadata back to database!");
+                            if (fr != null) {
+                                Toast.makeText(fr.getContext(), "Saved metadata (babel says game format is '" + ifr.format + "')", Toast.LENGTH_SHORT).show();
+                            }
+                        }
+                    } finally {
+                        db.close();
+                    }
+                } finally {
+                    IFictionRecord.stopOps();
                 }
             }
-            db.close();
+        }
+    }
+
+    public static boolean extractEmbeddedCoverIfMissing(
+            @NonNull Context c,
+            @NonNull String filePath,
+            @NonNull String ifid,
+            @NonNull ByteBuffer bbTemp
+    ) {
+        File gameFile = new File(filePath);
+        if (!gameFile.isFile() || gameFile.length() <= 0L) {
+            return false;
+        }
+        try {
+            File dataDir = FabulariumStorageManager.resolveGameDataDir(c, ifid);
+            File coverFile = new File(dataDir, "cover.png");
+            if (coverFile.exists()) {
+                return true;
+            }
+        } catch (@NonNull IOException | SecurityException e) {
+            return false;
+        }
+
+        IFictionRecord ifr = new IFictionRecord();
+        ifr.file_path = filePath;
+        ifr.ifids = new String[]{ifid};
+        synchronized (IFictionRecord.class) {
+            try {
+                if (!IFictionRecord.startOps(ifr)) {
+                    return false;
+                }
+                return IFictionRecord.opSaveCoverFromGameFile(c, ifr, bbTemp);
+            } finally {
+                IFictionRecord.stopOps();
+            }
         }
     }
 
@@ -306,6 +340,91 @@ public class IFictionDbHelper extends SQLiteOpenHelper implements AsyncProgressF
 
         cursor.close();
         return true;
+    }
+
+    @NonNull
+    public static java.util.List<IFictionRecord> loadAll(@NonNull SQLiteDatabase db) {
+        java.util.List<IFictionRecord> results = new java.util.ArrayList<>();
+        Cursor cursor = db.query(
+                IFictionEntry.TABLE_NAME,
+                PROJ_ALL,
+                null,
+                null,
+                null,
+                null,
+                IFictionEntry.COLUMN_NAME_TITLE + " COLLATE LOCALIZED ASC"
+        );
+        try {
+            int gamepath_col = cursor.getColumnIndexOrThrow(IFictionEntry.COLUMN_NAME_GAME_PATH);
+            int ifid_col = cursor.getColumnIndexOrThrow(IFictionEntry.COLUMN_NAME_ENTRY_ID);
+            int format_col = cursor.getColumnIndexOrThrow(IFictionEntry.COLUMN_NAME_FORMAT);
+            int bafn_col = cursor.getColumnIndexOrThrow(IFictionEntry.COLUMN_NAME_BAFN);
+            int title_col = cursor.getColumnIndexOrThrow(IFictionEntry.COLUMN_NAME_TITLE);
+            int author_col = cursor.getColumnIndexOrThrow(IFictionEntry.COLUMN_NAME_AUTHOR);
+            int descr_col = cursor.getColumnIndexOrThrow(IFictionEntry.COLUMN_NAME_DESCRIPTION);
+            int headline_col = cursor.getColumnIndexOrThrow(IFictionEntry.COLUMN_NAME_HEADLINE);
+            int firstpub_col = cursor.getColumnIndexOrThrow(IFictionEntry.COLUMN_NAME_FIRSTPUBLISHED);
+            int genre_col = cursor.getColumnIndexOrThrow(IFictionEntry.COLUMN_NAME_GENRE);
+            int forgiveness_col = cursor.getColumnIndexOrThrow(IFictionEntry.COLUMN_NAME_FORGIVENESS);
+            int group_col = cursor.getColumnIndexOrThrow(IFictionEntry.COLUMN_NAME_GROUP);
+            int lang_col = cursor.getColumnIndexOrThrow(IFictionEntry.COLUMN_NAME_LANGUAGE);
+            int series_col = cursor.getColumnIndexOrThrow(IFictionEntry.COLUMN_NAME_SERIES);
+            int seriesnum_col = cursor.getColumnIndexOrThrow(IFictionEntry.COLUMN_NAME_SERIESNUM);
+            int starrating_col = cursor.getColumnIndexOrThrow(IFictionEntry.COLUMN_NAME_STARRATING);
+            int ratingcounttot_col = cursor.getColumnIndexOrThrow(IFictionEntry.COLUMN_NAME_RATINGCOUNTTOT);
+
+            while (cursor.moveToNext()) {
+                IFictionRecord ifr = new IFictionRecord();
+                ifr.file_path = cursor.getString(gamepath_col);
+                ifr.ifids = new String[]{cursor.getString(ifid_col)};
+                ifr.format = cursor.getString(format_col);
+                ifr.bafn = safeParseInt(cursor.getString(bafn_col));
+                ifr.title = cursor.getString(title_col);
+                ifr.author = cursor.getString(author_col);
+                ifr.description = cursor.getString(descr_col);
+                ifr.headline = cursor.getString(headline_col);
+                ifr.firstpublished = cursor.getString(firstpub_col);
+                ifr.genre = cursor.getString(genre_col);
+                ifr.forgiveness = cursor.getString(forgiveness_col);
+                ifr.group = cursor.getString(group_col);
+                ifr.language = cursor.getString(lang_col);
+                ifr.series = cursor.getString(series_col);
+                ifr.seriesnumber = safeParseInt(cursor.getString(seriesnum_col));
+                ifr.starrating = safeParseFloat(cursor.getString(starrating_col));
+                ifr.ratingcounttot = safeParseInt(cursor.getString(ratingcounttot_col));
+                results.add(ifr);
+            }
+        } finally {
+            cursor.close();
+        }
+        return results;
+    }
+
+    private static int safeParseInt(@Nullable String s) {
+        if (s == null || s.isEmpty()) return 0;
+        try {
+            return Integer.parseInt(s);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private static float safeParseFloat(@Nullable String s) {
+        if (s == null || s.isEmpty()) return 0f;
+        try {
+            return Float.parseFloat(s);
+        } catch (NumberFormatException e) {
+            return 0f;
+        }
+    }
+
+    public static boolean putRecord(@NonNull IFictionRecord ifr, @NonNull SQLiteDatabase db) {
+        return put(ifr, db);
+    }
+
+    @Nullable
+    public static IFictionRecord getByIfid(@NonNull String ifid, @NonNull SQLiteDatabase db) {
+        return get(ifid, db);
     }
 
     static boolean put(@NonNull IFictionRecord ifr, @NonNull SQLiteDatabase db) {

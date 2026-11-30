@@ -20,8 +20,8 @@
 package com.luxlunae.glk.model.stream.window;
 
 import android.graphics.Point;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import android.widget.LinearLayout;
 
 import com.luxlunae.glk.GLKConstants;
@@ -52,6 +52,22 @@ public class GLKPairM extends GLKWindowM {
 
     public int getOrientation() {
         return mOrientation;
+    }
+
+    public int getSplitType() {
+        return mSplitType;
+    }
+
+    public int getSplitDirection() {
+        return mSplitDirection;
+    }
+
+    public int getConstrainedChildPos() {
+        return mConsChildPos;
+    }
+
+    public boolean isFixedSizePx() {
+        return mFixedSizeIsPx;
     }
 
     private void setOrientation(int orientation) {

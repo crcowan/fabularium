@@ -22,8 +22,8 @@ package com.luxlunae.bebek.model;
 
 import android.content.Context;
 import android.graphics.Typeface;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import android.util.Xml;
 
 import com.google.code.regexp.Matcher;
@@ -201,6 +201,9 @@ public class MAdventure {
     public final MALRHashMap mALRs;
     @NonNull
     public final MHintHashMap mHints;
+    public int mFabRestartEpoch = 0;
+    public int mFabRestoreEpoch = 0;
+    public int mFabUndoEpoch = 0;
     @NonNull
     public final MUDFHashMap mUDFs;
     @NonNull
@@ -4574,6 +4577,7 @@ public class MAdventure {
     private void restart() throws InterruptedException {
         String path = getFullPath();
         if (path != null) {
+            mFabRestartEpoch++;
             reset();
             open(path);
         }
@@ -4608,6 +4612,7 @@ public class MAdventure {
                 String locKey = getPlayer().getLocation().getLocationKey();
                 MLocation loc = mLocations.get(locKey);
                 if (loc != null) {
+                    mFabRestoreEpoch++;
                     mView.displayText(this, loc.getViewLocString(), true);
                 } else {
                     mView.displayText(this, "Error: save file is corrupt, " +
@@ -4715,6 +4720,7 @@ public class MAdventure {
 
     private void undo() {
         if (loadLastState()) {
+            mFabUndoEpoch++;
             mDisplayedWinOrLose = false;
             mView.updateStatusBar(this);
             String text = mTurnOutput;

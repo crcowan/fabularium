@@ -1,0 +1,522 @@
+package com.luxlunae.fabularium.ui.components
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.luxlunae.fabularium.play.GueEdgeFlags
+import com.luxlunae.fabularium.play.GueMapDocument
+import com.luxlunae.fabularium.play.GueMapEdge
+import com.luxlunae.fabularium.play.GueMapEditor
+import com.luxlunae.fabularium.play.GueMapRoom
+import com.luxlunae.fabularium.play.GueRoomCorner
+
+enum class GueMapEditTool(val label: String) {
+    SELECT("Select"),
+    MOVE("Move"),
+    ADD_ROOM("+ Room"),
+    LINK("Link")
+}
+
+private val COMPACT_QUICK_DIRECTIONS = listOf(
+    GueRoomCorner.N,
+    GueRoomCorner.S,
+    GueRoomCorner.E,
+    GueRoomCorner.W,
+    GueRoomCorner.NE,
+    GueRoomCorner.NW,
+    GueRoomCorner.SE,
+    GueRoomCorner.SW,
+    GueRoomCorner.UP,
+    GueRoomCorner.DOWN,
+    GueRoomCorner.IN,
+    GueRoomCorner.OUT
+)
+
+/**
+ * Dialog for creating a brand-new standard `.gmp` map inside `GameData/<ifid>/maps/`.
+ */
+@Composable
+fun GueMapNewMapDialog(
+    defaultMapTitle: String,
+    detectedStartRoom: String?,
+    onConfirm: (mapTitle: String, seedRoomTitle: String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var title by remember(defaultMapTitle) { mutableStateOf(defaultMapTitle) }
+    var seedStartingRoom by remember(detectedStartRoom) { mutableStateOf(!detectedStartRoom.isNullOrBlank()) }
+    var customStartRoom by remember(detectedStartRoom) { mutableStateOf(detectedStartRoom.orEmpty()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New GUEmap (.gmp)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Map title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Checkbox(
+                        checked = seedStartingRoom,
+                        onCheckedChange = { seedStartingRoom = it }
+                    )
+                    Text(
+                        text = "Add current room as starting node",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+                if (seedStartingRoom) {
+                    OutlinedTextField(
+                        value = customStartRoom,
+                        onValueChange = { customStartRoom = it },
+                        label = { Text("Starting room name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val mapName = title.trim().ifBlank { "Custom Map" }
+                    val startName = if (seedStartingRoom) customStartRoom.trim().ifBlank { "Start" } else null
+                    onConfirm(mapName, startName)
+                }
+            ) {
+                Text("Create")
+            }
+        }
+    )
+}
+
+/**
+ * Dialog for creating or editing a [GueMapRoom]'s multi-line title, notes, and border flag.
+ */
+@Composable
+fun GueMapEditRoomDialog(
+    dialogTitle: String,
+    confirmLabel: String,
+    isCorner: Boolean,
+    initialName: String,
+    initialNote: String,
+    initialBorder: Boolean,
+    onConfirm: (name: String, note: String, hasBorder: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember(initialName) { mutableStateOf(initialName) }
+    var note by remember(initialNote) { mutableStateOf(initialNote) }
+    var hasBorder by remember(initialBorder) { mutableStateOf(initialBorder) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(dialogTitle) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (!isCorner) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Room name (up to 3 lines)") },
+                        minLines = 1,
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Checkbox(
+                            checked = hasBorder,
+                            onCheckedChange = { hasBorder = it }
+                        )
+                        Text("Show room box border", style = MaterialTheme.typography.bodyMedium)
+                    }
+                } else {
+                    Text(
+                        text = "Corner bend waypoints guide connecting lines cleanly without creating a logical room.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("Notes / items / puzzle hints") },
+                    minLines = 2,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(name, note, hasBorder) }) {
+                Text(confirmLabel)
+            }
+        }
+    )
+}
+
+/**
+ * Dialog for editing top-level map title and notes stored in the `.gmp` header record.
+ */
+@Composable
+fun GueMapEditMetadataDialog(
+    initialName: String,
+    initialNote: String,
+    onConfirm: (name: String, note: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember(initialName) { mutableStateOf(initialName) }
+    var note by remember(initialNote) { mutableStateOf(initialNote) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Map Details") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Map title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = { Text("Map notes") },
+                    minLines = 2,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(name.ifBlank { "Untitled Map" }, note) }) {
+                Text("Save")
+            }
+        }
+    )
+}
+
+/**
+ * Dialog for choosing exit direction and edge attributes (`ONE_WAY`, `OBSTRUCTED`) when connecting
+ * two rooms or adding a stub exit (`UNEXPLORED` / `NO_EXIT`).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun GueMapDirectionConnectDialog(
+    dialogTitle: String,
+    fromLabel: String,
+    toLabel: String?,
+    initialDirection: GueRoomCorner = GueRoomCorner.N,
+    allowStubMode: Boolean = false,
+    onConnectRooms: (dir: GueRoomCorner, oneWay: Boolean, obstructed: Boolean) -> Unit,
+    onAddStub: ((dir: GueRoomCorner, stubFlag: Int) -> Unit)? = null,
+    onDismiss: () -> Unit
+) {
+    var selectedDir by remember(initialDirection) { mutableStateOf(initialDirection) }
+    var oneWay by remember { mutableStateOf(false) }
+    var obstructed by remember { mutableStateOf(false) }
+    var isStubMode by remember(allowStubMode, toLabel) { mutableStateOf(allowStubMode && toLabel == null) }
+    var stubType by remember { mutableStateOf(GueEdgeFlags.UNEXPLORED) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(dialogTitle) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = if (toLabel != null && !isStubMode) {
+                        "From \"$fromLabel\" -> \"$toLabel\""
+                    } else {
+                        "Exit from \"$fromLabel\""
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+
+                if (allowStubMode && toLabel == null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = stubType == GueEdgeFlags.UNEXPLORED,
+                            onClick = {
+                                isStubMode = true
+                                stubType = GueEdgeFlags.UNEXPLORED
+                            },
+                            label = { Text("Unexplored (?)") }
+                        )
+                        FilterChip(
+                            selected = stubType == GueEdgeFlags.NO_EXIT,
+                            onClick = {
+                                isStubMode = true
+                                stubType = GueEdgeFlags.NO_EXIT
+                            },
+                            label = { Text("Blocked (|)") }
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Direction",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    GueMapEditor.ALL_DIRECTIONS.forEach { dir ->
+                        FilterChip(
+                            selected = selectedDir == dir,
+                            onClick = { selectedDir = dir },
+                            label = { Text(dir.displayLabel, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+
+                if (!isStubMode) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = oneWay, onCheckedChange = { oneWay = it })
+                        Text("One-way passage", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = obstructed, onCheckedChange = { obstructed = it })
+                        Text("Obstructed / locked door (dashed)", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (isStubMode && onAddStub != null) {
+                        onAddStub(selectedDir, stubType)
+                    } else {
+                        onConnectRooms(selectedDir, oneWay, obstructed)
+                    }
+                }
+            ) {
+                Text(if (isStubMode) "Add Marker" else "Connect")
+            }
+        }
+    )
+}
+
+/**
+ * Compact touch editor section displayed inside the bottom inspector when `Edit` mode is active.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun GueMapRoomEditorSection(
+    doc: GueMapDocument,
+    roomIndex: Int,
+    room: GueMapRoom,
+    onOpenEditDialog: () -> Unit,
+    onRequestDeleteRoom: () -> Unit,
+    onQuickAddAdjacent: (GueRoomCorner) -> Unit,
+    onStartLinkFromHere: () -> Unit,
+    onOpenStubDialog: () -> Unit,
+    onToggleEdgeOneWay: (edgeIdx: Int, newOneWay: Boolean) -> Unit,
+    onToggleEdgeObstructed: (edgeIdx: Int, newObstructed: Boolean) -> Unit,
+    onInsertEdgeCorner: (edgeIdx: Int) -> Unit,
+    onDeleteEdge: (edgeIdx: Int) -> Unit
+) {
+    val connectedEdges = remember(doc, roomIndex) {
+        doc.edges.withIndex().filter { (_, edge) ->
+            edge.room1 == roomIndex || (!edge.hasNoTarget && edge.room2 == roomIndex)
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Primary room edit & link buttons
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(onClick = onOpenEditDialog) {
+                Icon(Icons.Default.Edit, contentDescription = null)
+                Spacer(Modifier.width(4.dp))
+                Text(if (room.isCorner) "Note" else "Edit Room")
+            }
+            if (!room.isCorner) {
+                OutlinedButton(onClick = onStartLinkFromHere) {
+                    Text("Link…")
+                }
+                OutlinedButton(onClick = onOpenStubDialog) {
+                    Text("+ ? / |")
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = onRequestDeleteRoom) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = "Delete room",
+                    tint = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+
+        if (!room.isCorner) {
+            Text(
+                text = "Quick + Adjacent Room",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                COMPACT_QUICK_DIRECTIONS.forEach { dir ->
+                    AssistChip(
+                        onClick = { onQuickAddAdjacent(dir) },
+                        leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
+                        label = { Text(dir.displayLabel, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+        }
+
+        if (connectedEdges.isNotEmpty()) {
+            HorizontalDivider()
+            Text(
+                text = "Connections (${connectedEdges.size})",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                connectedEdges.forEach { (edgeIdx, edge) ->
+                    val label = describeEdgeForRoom(doc, edge, roomIndex)
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (!edge.hasNoTarget) {
+                                FilterChip(
+                                    selected = edge.isOneWay,
+                                    onClick = { onToggleEdgeOneWay(edgeIdx, !edge.isOneWay) },
+                                    label = { Text("1W", style = MaterialTheme.typography.labelSmall) }
+                                )
+                                FilterChip(
+                                    selected = edge.isObstructed,
+                                    onClick = { onToggleEdgeObstructed(edgeIdx, !edge.isObstructed) },
+                                    label = { Text("Blk", style = MaterialTheme.typography.labelSmall) }
+                                )
+                                TextButton(onClick = { onInsertEdgeCorner(edgeIdx) }) {
+                                    Text("+Bend", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            IconButton(onClick = { onDeleteEdge(edgeIdx) }) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Delete connection"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun describeEdgeForRoom(doc: GueMapDocument, edge: GueMapEdge, ownerIdx: Int): String {
+    if (edge.hasNoTarget) {
+        val marker = if (edge.isNoExit) "Blocked (|)" else "Unexplored (?)"
+        return "${edge.effectiveDirection1.displayLabel}: $marker"
+    }
+    val isOutgoing = edge.room1 == ownerIdx
+    val otherIdx = if (isOutgoing) edge.room2 else edge.room1
+    val dirLabel = if (isOutgoing) edge.effectiveDirection1.displayLabel else edge.effectiveDirection2.displayLabel
+    val otherRoom = doc.rooms.getOrNull(otherIdx)
+    val targetLabel = when {
+        otherRoom == null -> "Room #$otherIdx"
+        otherRoom.isCorner -> "Corner #$otherIdx"
+        otherRoom.singleLineTitle.isNotBlank() -> otherRoom.singleLineTitle
+        else -> "Room #$otherIdx"
+    }
+    val dirArrow = when {
+        edge.isOneWay && isOutgoing -> "->"
+        edge.isOneWay -> "<-"
+        else -> "<->"
+    }
+    return "$dirLabel $dirArrow $targetLabel"
+}

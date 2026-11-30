@@ -24,8 +24,8 @@ package com.luxlunae.bebek.view;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Point;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.luxlunae.bebek.MGlobals;
 import com.luxlunae.bebek.model.MAdventure;
@@ -269,6 +269,7 @@ public class MView {
 
         // Now get the user's input
         // While waiting, pass any timer events to the model
+        syncMapperTelemetry(adv);
         GLKEvent e = new GLKEvent();
         glk_request_line_event(mGLKModel, mMainWin, inputBuf, 0, true);
         do {
@@ -394,6 +395,75 @@ public class MView {
         }
 
         updateStatusBar(adv, desc, score, userStatus);
+        syncMapperTelemetry(adv);
+    }
+
+    public void syncMapperTelemetry(@NonNull MAdventure adv) {
+        if (mGLKModel == null) {
+            return;
+        }
+        int caps = 1 << 3; // CAP_EPOCH_COUNTS
+        int roomId = -1;
+        String roomKey = "";
+        String roomName = "";
+        StringBuilder exits = new StringBuilder();
+
+        MCharacter chPlayer = adv.getPlayer();
+        if (adv.mGameState == Running && chPlayer != null) {
+            MCharacter.MCharacterLocation loc = chPlayer.getLocation();
+            String locKey = loc.getLocationKey();
+            if (loc.getExistsWhere() != Hidden && !locKey.isEmpty()) {
+                MLocation locObj = adv.mLocations.get(locKey);
+                roomId = locKey.hashCode();
+                roomKey = "bebek:" + locKey;
+                caps |= (1 << 0); // CAP_ROOM_ID
+                if (locObj != null) {
+                    String safeName = locObj.getShortDescriptionSafe().trim();
+                    if (!safeName.isEmpty()) {
+                        roomName = safeName;
+                        caps |= (1 << 1); // CAP_ROOM_NAME
+                    }
+                    for (MAdventure.DirectionsEnum d : MAdventure.DirectionsEnum.values()) {
+                        MLocation.MDirection dir = locObj.mDirections.get(d);
+                        if (dir != null && !dir.mLocationKey.isEmpty()) {
+                            String shortDir;
+                            switch (d) {
+                                case North: shortDir = "n"; break;
+                                case South: shortDir = "s"; break;
+                                case East: shortDir = "e"; break;
+                                case West: shortDir = "w"; break;
+                                case NorthEast: shortDir = "ne"; break;
+                                case NorthWest: shortDir = "nw"; break;
+                                case SouthEast: shortDir = "se"; break;
+                                case SouthWest: shortDir = "sw"; break;
+                                case Up: shortDir = "u"; break;
+                                case Down: shortDir = "d"; break;
+                                case In: shortDir = "in"; break;
+                                case Out: shortDir = "out"; break;
+                                default: shortDir = null; break;
+                            }
+                            if (shortDir != null) {
+                                if (exits.length() > 0) exits.append(',');
+                                exits.append(shortDir).append("=bebek:").append(dir.mLocationKey);
+                            }
+                        }
+                    }
+                    if (exits.length() > 0) {
+                        caps |= (1 << 2); // CAP_EXITS
+                    }
+                }
+            }
+        }
+        mGLKModel.setMapperTelemetry(
+                caps,
+                adv.mFabRestartEpoch,
+                adv.mFabRestoreEpoch,
+                adv.mFabUndoEpoch,
+                roomId,
+                roomKey,
+                roomName,
+                exits.toString()
+        );
     }
 
     private void updateStatusBar(@NonNull MAdventure adv,

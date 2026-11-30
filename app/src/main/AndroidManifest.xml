@@ -1,10 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.luxlunae.fabularium"
-    android:versionCode="27"
-    android:versionName="1.5.1">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.INTERNET" />
 
     <supports-screens
@@ -23,6 +19,7 @@
 
         <activity
             android:name=".MainActivity"
+            android:exported="true"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -32,15 +29,20 @@
 
         <activity
             android:name="com.luxlunae.glk.GLKActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
+            android:exported="false"
             android:label="@string/app_name"
             android:process=":GLKActivity"
-            android:theme="@style/Theme.Fabularium.Translucent" />
+            android:theme="@style/Theme.Fabularium"
+            android:windowSoftInputMode="adjustResize" />
 
-        <activity android:name=".PreferencesActivity" />
+        <activity
+            android:name=".PreferencesActivity"
+            android:exported="false" />
 
         <activity
             android:name=".TextEditorActivity"
+            android:exported="false"
             android:label="@string/texteditor_name"
             android:windowSoftInputMode="stateHidden" />
 
@@ -48,6 +50,16 @@
             android:name=".RunProgramService"
             android:exported="false"
             android:process=":GameUtils" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>

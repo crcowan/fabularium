@@ -24,6 +24,8 @@
 #ifndef GT_START_H
 #define GT_START_H
 
+#include <stdio.h>
+
 /* We define our own TRUE and FALSE and NULL, because ANSI
     is a strange world. */
 #ifndef TRUE
@@ -66,15 +68,16 @@ extern glkunix_argumentlist_t glkunix_arguments[];
 
 // load these two functions dynamically
 //extern int glkunix_startup_code(glkunix_startup_t *data);
-typedef void* (*g_startup_code)();
+typedef int (*g_startup_code)(glkunix_startup_t *);
 // extern int tads_find_resource(const char *fname, const char *resname, tads_resinfo *info);
-typedef void* (*t_find_resource)();
+typedef int (*t_find_resource)(FILE *, const char *, tads_resinfo *);
 
 extern void glkunix_set_base_file(char *filename);
 extern strid_t glkunix_stream_open_pathname(char *pathname, glui32 textmode, 
     glui32 rock);
 
 /* Send all exit calls to our custom exit handler */
+extern void ___wrap_exit(int status) GLK_ATTRIBUTE_NORETURN;
 #define exit(x) ___wrap_exit(x)
 
 #endif /* GT_START_H */

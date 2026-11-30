@@ -19,24 +19,18 @@
  */
 package com.luxlunae.fabularium;
 
-import android.Manifest;
-import android.content.pm.PackageManager;
-import android.os.Build;
 import android.os.Bundle;
 import android.preference.PreferenceManager;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
-import android.support.design.widget.Snackbar;
-import android.support.design.widget.TabLayout;
-import android.support.v4.app.ActivityCompat;
-import android.support.v4.app.Fragment;
-import android.support.v4.app.FragmentManager;
-import android.support.v4.app.FragmentStatePagerAdapter;
-import android.support.v4.content.ContextCompat;
-import android.support.v4.view.ViewPager;
-import android.support.v7.app.ActionBar;
-import android.support.v7.app.AppCompatActivity;
-import android.support.v7.widget.Toolbar;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import com.google.android.material.tabs.TabLayout;
+import androidx.fragment.app.Fragment;
+import androidx.fragment.app.FragmentManager;
+import androidx.fragment.app.FragmentStatePagerAdapter;
+import androidx.viewpager.widget.ViewPager;
+import androidx.appcompat.app.ActionBar;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.Toolbar;
 import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -47,6 +41,7 @@ import com.luxlunae.fabularium.create.ProjectSelectorFragment;
 import com.luxlunae.fabularium.explore.FileListAdapter;
 import com.luxlunae.fabularium.explore.FileSelectorFragment;
 import com.luxlunae.fabularium.play.GameSelectorFragment;
+import com.luxlunae.fabularium.ui.ComposeActivityHosts;
 import com.luxlunae.glk.GLKConstants;
 
 import java.io.File;
@@ -56,7 +51,7 @@ import java.io.IOException;
  * Fabularium's main entry class.
  */
 public class MainActivity extends AppCompatActivity
-        implements ActivityCompat.OnRequestPermissionsResultCallback, FileListAdapter.ToolbarListener, AsyncProgressFragment.CopyAssetsCallback {
+        implements FileListAdapter.ToolbarListener, AsyncProgressFragment.CopyAssetsCallback {
     public final static String GAME_PATH = "com.luxlunae.fabularium.GAME_PATH";
     public final static String GAME_FORMAT = "com.luxlunae.fabularium.GAME_FORMAT";
     public final static String GAME_IFID = "com.luxlunae.fabularium.GAME_IFID";
@@ -68,7 +63,6 @@ public class MainActivity extends AppCompatActivity
     public static final int POS_TAB_EXPLORE = 1;
     public static final int POS_TAB_CREATE = 2;
     private static final boolean DEBUG_LIFECYCLE = false;
-    private static final int REQUEST_EXT_STORAGE = 0;
     private static final int NUM_TABS = 3;
     private int mTabCurPos = POS_TAB_PLAY;
 
@@ -113,37 +107,7 @@ public class MainActivity extends AppCompatActivity
             FabLogger.debug("MainActivity: onCreate()");
         }
         super.onCreate(savedInstanceState);
-        setContentView(R.layout.main_layout);
-
-        // Ensure we have the permissions we need
-        if (Build.VERSION.SDK_INT >= 23 &&
-                ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-            // runtime permissions apply for Android M and above only
-            if (ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
-                // Explain why we need the permission
-                FabLogger.warn("Displaying external storage permission rationale to provide additional context.");
-
-                // Show an explanation to the user *asynchronously* -- don't block
-                // this thread waiting for the user's response! After the user
-                // sees the explanation, try again to request the permission.
-                Snackbar sb = Snackbar.make(findViewById(R.id.mainContent),
-                        R.string.permission_rationale_extstorage, Snackbar.LENGTH_INDEFINITE);
-                sb.setAction(R.string.dialog_ok, new View.OnClickListener() {
-                    @Override
-                    public void onClick(View view) {
-                        ActivityCompat.requestPermissions(MainActivity.this,
-                                new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQUEST_EXT_STORAGE);
-                    }
-                });
-                sb.show();
-            } else {
-                // No explanation needed, just request the permission
-                ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQUEST_EXT_STORAGE);
-            }
-        } else {
-            copyCoreAssets();
-            createTabStrip();
-        }
+        ComposeActivityHosts.attachMainContent(this);
     }
 
     /**
@@ -232,29 +196,6 @@ public class MainActivity extends AppCompatActivity
         super.onDestroy();
     }
 
-    /**
-     * Callback received when a permissions request has been completed.
-     */
-    @Override
-    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
-        if (requestCode == REQUEST_EXT_STORAGE) {
-            FabLogger.debug("Received response for external storage permission request.");
-            if (grantResults.length == 1 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                FabLogger.debug("External storage permission granted.");
-                copyCoreAssets();
-                createTabStrip();
-            } else {
-                FabLogger.debug("External storage permission NOT granted.");
-                Toast.makeText(this,
-                        R.string.permission_extstorage_denied_app_exit,
-                        Toast.LENGTH_LONG).show();
-                finish();
-            }
-        } else {
-            super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        }
-    }
-
     @Override
     public void onBackPressed() {
         if (DEBUG_LIFECYCLE) {
@@ -263,7 +204,7 @@ public class MainActivity extends AppCompatActivity
         }
         boolean ret = false;
 
-        if (mTabCurPos == POS_TAB_EXPLORE) {
+        if (mTabCurPos == POS_TAB_EXPLORE && mAdapter != null && mPager != null) {
             // send the back key through to the explore fragment
             Fragment frag = (Fragment) mAdapter.instantiateItem(mPager, POS_TAB_EXPLORE);
             if (frag instanceof FileSelectorFragment) {

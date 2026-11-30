@@ -21,20 +21,28 @@ package com.luxlunae.glk.model.stream.window;
 
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.support.annotation.CallSuper;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
+import androidx.annotation.CallSuper;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import android.text.TextPaint;
 import android.util.DisplayMetrics;
 
 import com.luxlunae.glk.GLKConstants;
 import com.luxlunae.glk.GLKUtils;
+import com.luxlunae.glk.controller.GLKController;
+import com.luxlunae.glk.controller.GLKEvent;
 import com.luxlunae.glk.model.style.GLKStyleSpan;
 
+import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 
 public abstract class GLKTextWindowM extends GLKNonPairM {
 
+    public final StringBuilder mInput = new StringBuilder();
+    @Nullable
+    public ByteBuffer mInputBB;
+    public boolean mIs32Bit;
     public final TextPaint mBaseTextPaint = new TextPaint();    // default text paint - how text will be rendered in the absence of modifying spans
     public final float mLeadingMult;  //  factor by which to scale the font size to get the default line spacing (optimal is between 1.2 and 1.45)
     final int mCursorWidthPX;
@@ -139,6 +147,48 @@ public abstract class GLKTextWindowM extends GLKNonPairM {
                 }
                 mCustomLineTerminators[i] = ch;
             }
+        }
+    }
+
+    @Override
+    public void requestLineEvent(@NonNull ByteBuffer buf, int initlen, boolean unicode) {
+        super.requestLineEvent(buf, initlen, unicode);
+        if (mInputBB != null) {
+            GLKController.freeByteBuffer(mInputBB);
+            mInputBB = null;
+        }
+        mIs32Bit = unicode;
+        mInputBB = buf;
+        mInput.setLength(0);
+        mInputBB.limit(unicode ? initlen * 4 : initlen);
+        mInput.append(mCharsetMgr.getGLKString(mInputBB, unicode));
+        mInputBB.limit(mInputBB.capacity());
+        mInputBB.rewind();
+    }
+
+    @Override
+    public void cancelLineEvent(@Nullable GLKEvent event) {
+        super.cancelLineEvent(event);
+        int len = mInput.length();
+        if (mInputBB != null) {
+            if (event != null && len > 0) {
+                len = mCharsetMgr.putGLKString(mInput.toString(), mInputBB, mIs32Bit, false);
+            }
+            GLKController.freeByteBuffer(mInputBB);
+            mInputBB = null;
+        }
+        mInput.setLength(0);
+        if (event != null) {
+            event.lineEvent(getStreamId(), len, 0);
+        }
+    }
+
+    @Override
+    public void close() throws IOException {
+        super.close();
+        if (mInputBB != null) {
+            GLKController.freeByteBuffer(mInputBB);
+            mInputBB = null;
         }
     }
 

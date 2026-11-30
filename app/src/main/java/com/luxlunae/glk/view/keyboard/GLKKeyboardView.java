@@ -49,9 +49,9 @@ import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.os.Message;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
-import android.support.v4.view.ViewCompat;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.core.view.ViewCompat;
 import android.util.AttributeSet;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
@@ -240,40 +240,28 @@ public class GLKKeyboardView extends View implements View.OnClickListener {
         int n = a.getIndexCount();
         for (int i = 0; i < n; i++) {
             int attr = a.getIndex(i);
-            switch (attr) {
-                case R.styleable.GLKKeyboardView_keyBackground:
-                    mKeyBackground = a.getDrawable(attr);
-                    break;
-                case R.styleable.GLKKeyboardView_verticalCorrection:
-                    mVerticalCorrection = a.getDimensionPixelOffset(attr, 0);
-                    break;
-                case R.styleable.GLKKeyboardView_keyPreviewLayout:
-                    previewLayout = a.getResourceId(attr, 0);
-                    break;
-                case R.styleable.GLKKeyboardView_keyPreviewOffset:
-                    mPreviewOffset = a.getDimensionPixelOffset(attr, 0);
-                    break;
-                case R.styleable.GLKKeyboardView_keyPreviewHeight:
-                    mPreviewHeight = a.getDimensionPixelSize(attr, 80);
-                    break;
-                case R.styleable.GLKKeyboardView_keyTextSize:
-                    mKeyTextSize = a.getDimensionPixelSize(attr, 18);
-                    break;
-                case R.styleable.GLKKeyboardView_keyTextColor:
-                    mKeyTextColor = a.getColor(attr, 0xFF000000);
-                    break;
-                case R.styleable.GLKKeyboardView_labelTextSize:
-                    mLabelTextSize = a.getDimensionPixelSize(attr, 14);
-                    break;
-                case R.styleable.GLKKeyboardView_popupLayout:
-                    mPopupLayout = a.getResourceId(attr, 0);
-                    break;
-                case R.styleable.GLKKeyboardView_shadowColor:
-                    mShadowColor = a.getColor(attr, 0);
-                    break;
-                case R.styleable.GLKKeyboardView_shadowRadius:
-                    mShadowRadius = a.getFloat(attr, 0f);
-                    break;
+            if (attr == R.styleable.GLKKeyboardView_keyBackground) {
+                mKeyBackground = a.getDrawable(attr);
+            } else if (attr == R.styleable.GLKKeyboardView_verticalCorrection) {
+                mVerticalCorrection = a.getDimensionPixelOffset(attr, 0);
+            } else if (attr == R.styleable.GLKKeyboardView_keyPreviewLayout) {
+                previewLayout = a.getResourceId(attr, 0);
+            } else if (attr == R.styleable.GLKKeyboardView_keyPreviewOffset) {
+                mPreviewOffset = a.getDimensionPixelOffset(attr, 0);
+            } else if (attr == R.styleable.GLKKeyboardView_keyPreviewHeight) {
+                mPreviewHeight = a.getDimensionPixelSize(attr, 80);
+            } else if (attr == R.styleable.GLKKeyboardView_keyTextSize) {
+                mKeyTextSize = a.getDimensionPixelSize(attr, 18);
+            } else if (attr == R.styleable.GLKKeyboardView_keyTextColor) {
+                mKeyTextColor = a.getColor(attr, 0xFF000000);
+            } else if (attr == R.styleable.GLKKeyboardView_labelTextSize) {
+                mLabelTextSize = a.getDimensionPixelSize(attr, 14);
+            } else if (attr == R.styleable.GLKKeyboardView_popupLayout) {
+                mPopupLayout = a.getResourceId(attr, 0);
+            } else if (attr == R.styleable.GLKKeyboardView_shadowColor) {
+                mShadowColor = a.getColor(attr, 0);
+            } else if (attr == R.styleable.GLKKeyboardView_shadowRadius) {
+                mShadowRadius = a.getFloat(attr, 0f);
             }
         }
         a.recycle();

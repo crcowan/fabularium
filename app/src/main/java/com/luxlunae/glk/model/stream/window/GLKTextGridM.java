@@ -25,8 +25,8 @@ import android.graphics.Color;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.RectF;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.luxlunae.glk.GLKConstants;
 import com.luxlunae.glk.GLKLogger;
@@ -249,16 +249,45 @@ public class GLKTextGridM extends GLKTextWindowM {
         }
     }
 
+    public int getCursorCol() {
+        return mCursorCol;
+    }
+
+    public int getCursorRow() {
+        return mCursorRow;
+    }
+
+    public int getGridRows() {
+        return (mGridLayout != null) ? mGridLayout.getRows() : mHeightGLK;
+    }
+
+    public int getGridCols() {
+        return (mGridLayout != null) ? mGridLayout.getCols() : mWidthGLK;
+    }
+
+    @Nullable
+    public char[][] getSnapshotChars() {
+        return (mGridLayout != null) ? mGridLayout.getSnapshotChars() : null;
+    }
+
+    @Nullable
+    public GLKStyleSpan[][] getSnapshotStyles() {
+        return (mGridLayout != null) ? mGridLayout.getSnapshotStyles() : null;
+    }
+
+    @NonNull
+    public GLKStyleSpan getNormalStyle() {
+        return mWindowStyles[GLKConstants.style_Normal];
+    }
+
     @Override
     public void requestLineEvent(@NonNull ByteBuffer buf, int initlen, boolean unicode) {
         super.requestLineEvent(buf, initlen, unicode);
-        // Logger.error("FIXME: GLKTextGridM: requestLineEvent");
     }
 
     @Override
     public void cancelLineEvent(@Nullable GLKEvent event) {
         super.cancelLineEvent(event);
-        //Logger.error("FIXME: GLKTextGridM: cancelLineEvent");
     }
 
     public static class GLKTextGridBuilder extends GLKTextWindowBuilder {

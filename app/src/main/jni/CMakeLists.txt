@@ -20,7 +20,13 @@
 
 # Sets the minimum version of CMake required to build your native library.
 # This ensures that a certain set of CMake features is available to your build.
-cmake_minimum_required(VERSION 3.4.1)
+cmake_minimum_required(VERSION 3.22.1)
+project(fabularium C CXX)
+
+# Enforce 16 KB ELF page-size alignment for all shared libraries
+add_link_options(-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384)
+# Legacy IF C interpreters rely on pre-Clang-11 tentative definitions (-fcommon)
+add_compile_options($<$<COMPILE_LANGUAGE:C>:-fcommon>)
 
 function(addprefix var prefix)
    set(listVar "")
@@ -305,7 +311,11 @@ target_compile_options( level9
                         PRIVATE
                         -DBITMAP_DECODER
                         -DNEED_STRICMP_PROTOTYPE -Dstricmp=gln_strcasecmp -Dstrnicmp=gln_strncasecmp
-                        -O2 -Wl,--wrap,toupper,--wrap,tolower )
+                        -O2 )
+
+target_link_options( level9
+                     PRIVATE
+                     -Wl,--wrap,toupper,--wrap,tolower )
 
 target_link_libraries( level9
                        glk
@@ -329,7 +339,11 @@ add_library( magnetic
 target_compile_options( magnetic
                         PRIVATE
                         -DFAB
-                        -O2 -Wl,--wrap,toupper,--wrap,tolower )
+                        -O2 )
+
+target_link_options( magnetic
+                     PRIVATE
+                     -Wl,--wrap,toupper,--wrap,tolower )
 
 target_link_libraries( magnetic
                        glk
@@ -440,7 +454,8 @@ add_library( tadsc
 target_compile_options( tadsc
                         PRIVATE
                         -DFAB -DVMGLOB_VARS -DTC_TARGET_T3 -DOS_PTHREAD_TLS -DRUNFAST
-                        -O2 -fno-strict-aliasing -pthread )
+                        -O2 -fno-strict-aliasing -pthread
+                        $<$<COMPILE_LANGUAGE:CXX>:-std=c++14> )
 
 target_include_directories( tadsc
                             PRIVATE
@@ -478,7 +493,9 @@ add_library( tads
 target_compile_options( tads
                         PRIVATE
                         -DTADS_TERP -DFAB -DVMGLOB_VARS -DTC_TARGET_T3 -DOS_PTHREAD_TLS -DRUNFAST
-                        -O2 -fno-strict-aliasing -pthread )
+                        -O2 -fno-strict-aliasing -pthread
+                        $<$<COMPILE_LANGUAGE:C>:SHELL:-include string.h>
+                        $<$<COMPILE_LANGUAGE:CXX>:-std=c++14> )
 
 target_link_libraries( tads
                        tadsc
@@ -504,12 +521,13 @@ addprefix( TCOMP
 
 add_library( t3make
              SHARED
-             ${T2COMP} ${T3COMP} ${TCOMP} )
+             ${T3COMP} ${TCOMP} )
 
 target_compile_options( t3make
                         PRIVATE
                         -DFAB -DVMGLOB_VARS -DTC_TARGET_T3 -DOS_PTHREAD_TLS -DRUNFAST
-                        -O2 -fno-strict-aliasing -pthread )
+                        -O2 -fno-strict-aliasing -pthread
+                        $<$<COMPILE_LANGUAGE:CXX>:-std=c++14> )
 
 target_link_libraries( t3make
                        tadsc
@@ -562,8 +580,7 @@ add_library( agt2agx
 target_compile_options( agt2agx
                         PRIVATE
                         -DLINUX
-                        -O2
-                        -static )
+                        -O2 )
 
 target_link_libraries( agt2agx
                        -llog )

@@ -25,9 +25,10 @@ import android.graphics.Point;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Process;
-import android.support.annotation.Keep;
-import android.support.annotation.NonNull;
-import android.support.annotation.Nullable;
+import android.os.SystemClock;
+import androidx.annotation.Keep;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import android.util.DisplayMetrics;
 
 import com.luxlunae.bebek.MBebek;
@@ -61,6 +62,9 @@ import com.luxlunae.glk.view.window.GLKScreen;
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
 import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.util.HashMap;
 import java.util.TimeZone;
@@ -1717,8 +1721,12 @@ public final class GLKController {
             GLKLogger.warn("glk_window_fill_rect: invalid window id: " + win);
             return;
         }
-        Rect rectPx = GLKUtils.dpToPx(new Rect(leftDp, topDp, leftDp + widthDp, topDp + heightDp), m.getApplicationContext().getResources().getDisplayMetrics());
-        w.fillRect(rectPx, color);
+        int l = m.dpToPxFast(leftDp);
+        int t = m.dpToPxFast(topDp);
+        int r = m.dpToPxFast(leftDp + widthDp);
+        int b = m.dpToPxFast(topDp + heightDp);
+        m.mFillRectOpsThisCycle++;
+        w.fillRect(l, t, r, b, color);
     }
 
     /**
@@ -1746,8 +1754,11 @@ public final class GLKController {
             GLKLogger.warn("glk_window_erase_rect: invalid window id: " + win);
             return;
         }
-        Rect rectPx = GLKUtils.dpToPx(new Rect(leftDp, topDp, leftDp + widthDp, topDp + heightDp), m.getApplicationContext().getResources().getDisplayMetrics());
-        w.eraseRect(rectPx);
+        int l = m.dpToPxFast(leftDp);
+        int t = m.dpToPxFast(topDp);
+        int r = m.dpToPxFast(leftDp + widthDp);
+        int b = m.dpToPxFast(topDp + heightDp);
+        w.eraseRect(l, t, r, b);
     }
 
     /**
@@ -2146,9 +2157,15 @@ public final class GLKController {
     public static int glk_fileref_create_by_prompt(@NonNull GLKModel m, int usage, int fmode, int rock) throws InterruptedException {
         int fileType = (usage & GLKConstants.fileusage_TypeMask);
         String path;
+        m.mSessionRepository.setFilePromptActive(true);
         try {
-            path = GLKScreen.promptUserForFilePath(m, fmode, fileType);
+            if (m.getFragmentManager() != null) {
+                path = GLKScreen.promptUserForFilePath(m, fmode, fileType);
+            } else {
+                path = m.mSessionRepository.awaitFilePromptBlocking(m, fmode, fileType);
+            }
         } catch (InterruptedException e) {
+            m.mSessionRepository.cancelFilePrompt();
             if (m.mTerpIsJava) {
                 stopTerpJava(m, 2);
                 throw new InterruptedException();
@@ -2156,6 +2173,8 @@ public final class GLKController {
                 stopTerp(2);  // this call doesn't return
             }
             return GLKConstants.NULL;
+        } finally {
+            m.mSessionRepository.setFilePromptActive(false);
         }
 
         if (path.equals("")) {
@@ -2838,6 +2857,44 @@ public final class GLKController {
      *
      * @param event - structure to store the event in. Must not be <code>null</code>.
      */
+    @NonNull
+    private static String decodeTelemetryBytes(@Nullable byte[] raw) {
+        if (raw == null || raw.length == 0) {
+            return "";
+        }
+        try {
+            return StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(raw))
+                    .toString();
+        } catch (CharacterCodingException ignored) {
+            return new String(raw, StandardCharsets.ISO_8859_1);
+        }
+    }
+
+    @SuppressWarnings("unused")   // called passively by native glk.c before blocking in glk_select / tads_get_input
+    public static void fab_update_mapper_telemetry(
+            @NonNull GLKModel m,
+            int caps,
+            int restartEpoch,
+            int restoreEpoch,
+            int undoEpoch,
+            int roomId,
+            @Nullable byte[] roomKeyBytes,
+            @Nullable byte[] roomNameBytes,
+            @Nullable byte[] exitsHintBytes) {
+        m.setMapperTelemetry(
+                caps,
+                restartEpoch,
+                restoreEpoch,
+                undoEpoch,
+                roomId,
+                decodeTelemetryBytes(roomKeyBytes),
+                decodeTelemetryBytes(roomNameBytes),
+                decodeTelemetryBytes(exitsHintBytes));
+    }
+
     @SuppressWarnings("unused")   // this is called by the JNI layer
     public static void glk_select(@NonNull GLKModel m, @Nullable GLKEvent event) throws InterruptedException {
         if (DEBUG_GLK_CALLS) {
@@ -2852,7 +2909,41 @@ public final class GLKController {
         // We only exit once we have received a requested event or the timer event
         boolean done = false;
         try {
+            // Fast-pump multi-pass graphics rendering bursts (e.g. Magnetic Scrolls GMS_REPAINT_LIMIT = 256):
+            // avoid sleeping 50ms + cloning full bitmaps on every 256-rect batch of the same picture.
+            if (m.mLastSelectWasTimer
+                    && m.mTerpID == TerpType.MAGNETIC
+                    && m.mFillRectOpsThisCycle >= 256
+                    && m.mTimerIntervalMs > 0) {
+                if (Thread.interrupted()) {
+                    throw new InterruptedException();
+                }
+                GLKEvent queued = mEventQueue.poll();
+                if (queued != null) {
+                    if (queued.type == GLKConstants.evtype_Debug) {
+                        processUIDebugEvent(m, queued);
+                    } else if (queued.type != GLKConstants.evtype_Timer) {
+                        m.mFillRectOpsThisCycle = 0;
+                        m.mLastSelectWasTimer = false;
+                        m.updateView();
+                        event.copy(queued);
+                        cancelInputOnEvent(m, queued);
+                        return;
+                    }
+                }
+                long now = SystemClock.uptimeMillis();
+                if (now - m.mLastBurstUiUpdateMs >= 100L) {
+                    m.mLastBurstUiUpdateMs = now;
+                    m.updateView();
+                }
+                m.mFillRectOpsThisCycle = 0;
+                m.mLastSelectWasTimer = true;
+                event.timerEvent();
+                return;
+            }
+
             while (!done) {
+                m.mFillRectOpsThisCycle = 0;
                 m.updateView();
 
                 // get the next event, waiting if necessary
@@ -2863,19 +2954,13 @@ public final class GLKController {
                     processUIDebugEvent(m, e);
                 } else {
                     // Mouse click, line input, key press, timer or arrange event.
+                    m.mLastSelectWasTimer = (e.type == GLKConstants.evtype_Timer);
+                    if (m.mLastSelectWasTimer) {
+                        m.mLastBurstUiUpdateMs = SystemClock.uptimeMillis();
+                    }
                     event.copy(e);
                     done = true;
-                    GLKTextWindowM win = m.mStreamMgr.getTextWindow(e.win);
-                    if (win != null) {
-                        switch (e.type) {
-                            case GLKConstants.evtype_CharInput:
-                                win.cancelCharEvent();
-                                break;
-                            case GLKConstants.evtype_LineInput:
-                                win.cancelLineEvent(null);
-                                break;
-                        }
-                    }
+                    cancelInputOnEvent(m, e);
                 }
             }
         } catch (InterruptedException e1) {
@@ -2885,6 +2970,20 @@ public final class GLKController {
                 throw new InterruptedException();
             } else {
                 stopTerp(2);  // this call doesn't return
+            }
+        }
+    }
+
+    private static void cancelInputOnEvent(@NonNull GLKModel m, @NonNull GLKEvent e) {
+        GLKTextWindowM win = m.mStreamMgr.getTextWindow(e.win);
+        if (win != null) {
+            switch (e.type) {
+                case GLKConstants.evtype_CharInput:
+                    win.cancelCharEvent();
+                    break;
+                case GLKConstants.evtype_LineInput:
+                    win.cancelLineEvent(null);
+                    break;
             }
         }
     }
@@ -3163,10 +3262,12 @@ public final class GLKController {
         if (DEBUG_GLK_CALLS) {
             GLKLogger.debug("glk_request_timer_events " + millisecs);
         }
+        m.mTimerIntervalMs = Math.max(0L, millisecs);
         if (m.mTimer != null) {
             m.mTimer.cancel();
+            m.mTimer = null;
         }
-        if (millisecs != 0) {
+        if (millisecs > 0) {
             m.mTimer = new Timer(true); // run as daemon so if everything else dies won't prolong lifetime of the app
             m.mTimer.schedule(new OnTimer(), millisecs, millisecs);
         }
@@ -3731,6 +3832,8 @@ public final class GLKController {
                 builder.setCursorWidth(m.mCursorWidthPX)
                         .setSubPixelRendering(m.mSubPixel);
                 newWin = builder.build();
+                ((GLKTextBufferM) newWin).mIsStatusBanner =
+                        (wintype == GLKConstants.TADS_BANNER_TYPE_STATUS);
                 newWin.setPadding(m.mDefaultMarginsTextBufPX.left,
                         m.mDefaultMarginsTextBufPX.top,
                         m.mDefaultMarginsTextBufPX.right,
@@ -4303,6 +4406,13 @@ public final class GLKController {
      * @param ev
      */
     public static void postEvent(final @NonNull GLKEvent ev) {
+        if (ev.type == GLKConstants.evtype_Arrange || ev.type == GLKConstants.evtype_Redraw) {
+            for (GLKEvent queued : mEventQueue) {
+                if (queued.type == ev.type && queued.win == ev.win) {
+                    return;
+                }
+            }
+        }
         try {
             mEventQueue.add(ev);
         } catch (IllegalStateException e) {
@@ -4393,6 +4503,7 @@ public final class GLKController {
 
         private void fatalError(@NonNull String error) {
             GLKLogger.error(error);
+            mModel.mSessionRepository.onSessionError(error);
             int mainwin = glk_window_open(mModel, GLKConstants.NULL, GLKConstants.NULL, GLKConstants.NULL, GLKConstants.wintype_TextBuffer, 1);
             glk_set_window(mModel, mainwin);
             glk_set_style(mModel, GLKConstants.style_Alert);
@@ -4439,13 +4550,11 @@ public final class GLKController {
                 return;
             }
 
-            // Dynamically load the correct terp and run the game on it.
-
-            // Get the absolute path to the terp shared library plugin (.so file).
-            // It seems Android versions above KitKat only need the library name, but KitKat
-            // and lower need the absolute path, otherwise they'll fail with a LinkLookupError.
-            ApplicationInfo appInfo = mModel.getApplicationContext().getApplicationInfo();
-            String terpLibPath = appInfo.nativeLibraryDir + "/lib" + mModel.mTerpLibName + ".so";
+            // Dynamically load the correct terp shared library plugin (.so file).
+            // With uncompressed APK native libraries (useLegacyPackaging = false), dlopen resolves
+            // the soname directly from the APK on API 26+.
+            String terpLibPath = com.luxlunae.fabularium.storage.NativeLibraryResolver.resolveSharedLibraryArg(
+                    mModel.getApplicationContext(), mModel.mTerpLibName);
             StringBuilder sb = new StringBuilder();
             for (int i = 0, sz = mModel.mTerpArgs.length; i < sz; i++) {
                 if (i > 0) {
@@ -4459,6 +4568,7 @@ public final class GLKController {
             GLKLogger.debug("  Command: '".concat(sb.toString()) + "'");
             GLKLogger.debug("======================");
             int ret;
+            mModel.mSessionRepository.onSessionStarted(mModel);
             if (mModel.mTerpIsJava) {
                 // run in Java
                 switch (mModel.mTerpLibName) {
@@ -4476,6 +4586,7 @@ public final class GLKController {
             }
 
             // When control returns to this point the terp is ready to die
+            mModel.mSessionRepository.onSessionExited(ret);
 
             GLKLogger.debug("======================");
             GLKLogger.debug("TERP HAS STOPPED");

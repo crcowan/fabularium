@@ -59,6 +59,17 @@
     </LinearLayout>
 
     <ImageButton
+        android:id="@+id/GlkFileExport"
+        android:layout_width="30sp"
+        android:layout_height="30sp"
+        android:layout_gravity="center_vertical"
+        android:background="@android:color/transparent"
+        android:contentDescription="@string/exportGlkFile"
+        android:padding="5sp"
+        android:focusable="false"
+        android:src="@drawable/ic_save_white_24dp" />
+
+    <ImageButton
         android:id="@+id/GlkFileRename"
         android:layout_width="30sp"
         android:layout_height="30sp"
