@@ -20,12 +20,19 @@
 package com.luxlunae.fabularium;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import androidx.activity.EdgeToEdge;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import com.google.android.material.tabs.TabLayout;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentActivity;
@@ -48,9 +55,14 @@ import com.luxlunae.fabularium.create.ProjectDbHelper;
 import com.luxlunae.glk.GLKActivity;
 import com.luxlunae.glk.GLKConstants;
 
+import java.io.BufferedWriter;
 import java.io.File;
-import java.io.FileWriter;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class TextEditorActivity extends AppCompatActivity {
     public final static String TEXTFILE = "com.luxlunae.fabularium.TEXTFILE";
@@ -64,6 +76,9 @@ public class TextEditorActivity extends AppCompatActivity {
     public final static String GAME_FORMAT = "com.luxlunae.fabularium.GAMEFORMAT";
 
     private static final boolean DEBUG_LIFECYCLE = false;
+    private static final String KEY_DRAFT_TEXT = "text_editor_draft_text";
+    private static final int MAX_SAVED_STATE_CHARS = 150000;
+    private static final ExecutorService SAVE_EXECUTOR = Executors.newSingleThreadExecutor();
 
     private File mTextFile;
 
@@ -101,16 +116,8 @@ public class TextEditorActivity extends AppCompatActivity {
      *                           onSaveInstanceState(Bundle). Note: Otherwise it is null.
      */
     @Override
-    protected void onCreate(Bundle savedInstanceState) {
-        /* This activity caters to two types of functions:
-           (1) a stand-alone text editor for one file if TEXTFILE is specified;
-           (2) a multi-file IDE otherwise.
-         */
-        // N.B. According to https://developer.android.com/topic/libraries/architecture/saving-states.html:
-        //  "Additionally, when you open an activity from an intent, the bundle of extras is
-        //   delivered to the activity both when the configuration changes and when the system
-        //   restores the activity."
-        // So we don't need to save anything special when restoring state.
+    protected void onCreate(@Nullable Bundle savedInstanceState) {
+        EdgeToEdge.enable(this);
         super.onCreate(savedInstanceState);
 
         Intent intent = getIntent();
@@ -118,10 +125,16 @@ public class TextEditorActivity extends AppCompatActivity {
         mIdeMode = (fName == null);
 
         if (mIdeMode) {
-            // we need to show tabs
+            String rawSources = intent.getStringExtra(SOURCEFILES);
+            if (rawSources == null || rawSources.isEmpty()) {
+                Toast.makeText(this, "No source files specified.", Toast.LENGTH_SHORT).show();
+                finish();
+                return;
+            }
             setContentView(R.layout.ide_layout);
+            applySystemBarAndImeInsets();
 
-            String[] filePaths = intent.getStringExtra(SOURCEFILES).split(ProjectDbHelper.SOURCE_FILE_DELIMITER);
+            String[] filePaths = rawSources.split(ProjectDbHelper.SOURCE_FILE_DELIMITER);
             mFiles = new File[filePaths.length];
             for (int i = 0; i < mFiles.length; i++) {
                 mFiles[i] = new File(filePaths[i]);
@@ -135,22 +148,55 @@ public class TextEditorActivity extends AppCompatActivity {
             mViewPager = findViewById(R.id.IDEpager);
             TabLayout tabLayout = findViewById(R.id.IDEtabs);
             tabLayout.setupWithViewPager(mViewPager);
+            mPagerAdapter = new TextEditorPagerAdapter(getSupportFragmentManager(), mFiles);
+            mViewPager.setAdapter(mPagerAdapter);
 
-            // Set up the toolbar
             Toolbar myToolbar = findViewById(R.id.IDEtoolbar);
             setSupportActionBar(myToolbar);
 
             setupServiceReceiver(this);
         } else {
-            // only one text file, no tabs
             setContentView(R.layout.text_editor_layout);
+            applySystemBarAndImeInsets();
             mTextEditor = findViewById(R.id.SingleTextEditor);
-            mTextFile = new File(intent.getStringExtra(TEXTFILE));
+            mTextFile = new File(fName);
             setTitle(mTextFile.getName());
 
-            // Set up the toolbar
             Toolbar myToolbar = findViewById(R.id.IDEtoolbar);
             setSupportActionBar(myToolbar);
+
+            String restoredDraft = (savedInstanceState != null) ? savedInstanceState.getString(KEY_DRAFT_TEXT) : null;
+            if (restoredDraft != null) {
+                mTextEditor.setText(restoredDraft);
+            } else {
+                AsyncProgressFragment frag = new AsyncProgressFragment();
+                getSupportFragmentManager().beginTransaction().add(frag, "frag_loadtext").commit();
+                frag.loadTextFile(getResources(), mTextEditor, mTextFile);
+            }
+        }
+    }
+
+    private void applySystemBarAndImeInsets() {
+        ViewGroup content = findViewById(android.R.id.content);
+        if (content != null && content.getChildCount() > 0) {
+            View root = content.getChildAt(0);
+            ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
+                Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+                Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+                v.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, ime.bottom));
+                return insets;
+            });
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(@NonNull Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (!mIdeMode && mTextEditor != null) {
+            Editable editable = mTextEditor.getText();
+            if (editable != null && editable.length() <= MAX_SAVED_STATE_CHARS) {
+                outState.putString(KEY_DRAFT_TEXT, editable.toString());
+            }
         }
     }
 
@@ -200,65 +246,36 @@ public class TextEditorActivity extends AppCompatActivity {
      */
     @Override
     public void onResume() {
-        // (Re-)load and display file(s)
         if (DEBUG_LIFECYCLE) {
             FabLogger.debug("TextEditorActivity: onResume()");
         }
         FabLogger.flush();
-        if (mIdeMode) {
-            mPagerAdapter = new TextEditorPagerAdapter(getSupportFragmentManager(), mFiles);
-            mViewPager.setAdapter(mPagerAdapter);
-        } else {
-            AsyncProgressFragment frag = new AsyncProgressFragment();
-            getSupportFragmentManager().beginTransaction().add(frag, "frag_loadtext").commit();
-            frag.loadTextFile(getResources(), mTextEditor, mTextFile);
-        }
         super.onResume();
     }
 
-    /**
-     * Called as part of the activity lifecycle when an activity is going into
-     * the background, but has not (yet) been killed. The counterpart to onResume().
-     * <p>
-     * When activity B is launched in front of activity A, this callback will be invoked on A.
-     * B will not be created until A's onPause() returns, so be sure to not do anything lengthy here.
-     * <p>
-     * This callback is mostly used for saving any persistent state the activity is editing,
-     * to present a "edit in place" model to the user and making sure nothing is lost if
-     * there are not enough resources to start the new activity without first killing
-     * this one. This is also a good place to do things like stop animations and other
-     * things that consume a noticeable amount of CPU in order to make the switch to the next
-     * activity as fast as possible, or to close resources that are exclusive access such as the camera.
-     * <p>
-     * In situations where the system needs more memory it may kill paused processes to reclaim
-     * resources. Because of this, you should be sure that all of your state is saved by the
-     * time you return from this function. In general onSaveInstanceState(Bundle) is used to save
-     * per-instance state in the activity and this method is used to store global persistent data
-     * (in content providers, files, etc.)
-     * <p>
-     * After receiving this call you will usually receive a following call to onStop() (after the
-     * next activity has been resumed and displayed), however in some cases there will be a
-     * direct call back to onResume() without going through the stopped state.
-     * <p>
-     * Derived classes must call through to the super class's implementation of this method.
-     * If they do not, an exception will be thrown.
-     * <p>
-     * If you override this method you must call through to the superclass implementation.
-     */
     @Override
     public void onPause() {
-        // Close all displayed files, to avoid TransactionTooLarge exception
         if (DEBUG_LIFECYCLE) {
             FabLogger.debug("TextEditorActivity: onPause()");
         }
         FabLogger.flush();
-        if (mIdeMode) {
-            mPagerAdapter = null;
-            mViewPager.setAdapter(null);
-        } else {
-            mTextEditor.setText("");
-        }
         super.onPause();
+    }
+
+    static void saveTextFileAsync(@NonNull Context context, @NonNull File target, @NonNull String content) {
+        final Context appCtx = context.getApplicationContext();
+        final Handler mainHandler = new Handler(Looper.getMainLooper());
+        final String fileName = target.getName();
+        SAVE_EXECUTOR.execute(() -> {
+            try (BufferedWriter writer = new BufferedWriter(
+                    new OutputStreamWriter(new FileOutputStream(target), StandardCharsets.UTF_8))) {
+                writer.write(content);
+                writer.flush();
+                mainHandler.post(() -> Toast.makeText(appCtx, "Saved " + fileName, Toast.LENGTH_SHORT).show());
+            } catch (IOException e) {
+                mainHandler.post(() -> Toast.makeText(appCtx, "Error: could not save " + fileName, Toast.LENGTH_LONG).show());
+            }
+        });
     }
 
     /**
@@ -277,23 +294,14 @@ public class TextEditorActivity extends AppCompatActivity {
     public boolean onOptionsItemSelected(@NonNull MenuItem item) {
         int id = item.getItemId();
         if (id == R.id.action_save_textfile) {
-            if (mIdeMode) {
+            if (mIdeMode && mPagerAdapter != null && mViewPager != null) {
                 // save the current tab
                 int pos = mViewPager.getCurrentItem();
                 TextEditorFragment frag = (TextEditorFragment) mPagerAdapter.instantiateItem(mViewPager, pos);
                 frag.saveFile();
-            } else {
-                // save the single text file
-                try {
-                    FileWriter writer = new FileWriter(mTextFile);
-                    writer.write(mTextEditor.getText().toString());
-                    writer.flush();
-                    writer.close();
-                    Toast.makeText(this, "Saved " + mTextFile.getName(), Toast.LENGTH_SHORT).show();
-                } catch (IOException e) {
-                    Toast.makeText(this, "Error: could not save " + mTextFile.getName(), Toast.LENGTH_LONG).show();
-                    return false;
-                }
+            } else if (mTextFile != null && mTextEditor != null) {
+                Editable editable = mTextEditor.getText();
+                saveTextFileAsync(this, mTextFile, (editable != null) ? editable.toString() : "");
             }
             return true;
         } else if (id == R.id.action_compile_textfile) {
@@ -412,40 +420,52 @@ public class TextEditorActivity extends AppCompatActivity {
 
         @Override
         public View onCreateView(@NonNull LayoutInflater inflater,
-                                 ViewGroup container, Bundle savedInstanceState) {
+                                 @Nullable ViewGroup container, @Nullable Bundle savedInstanceState) {
             mTextEditor = new TextEditorView(getContext());
             Bundle args = getArguments();
-            String filePath = args.getString(ARG_TEXTFILE);
+            String filePath = (args != null) ? args.getString(ARG_TEXTFILE) : null;
             if (filePath != null) {
                 mTextfile = new File(filePath);
-                FragmentActivity act = getActivity();
-                if (act != null) {
-                    AsyncProgressFragment frag = new AsyncProgressFragment();
-                    act.getSupportFragmentManager().beginTransaction().add(frag, "frag_loadtext").commit();
-                    frag.loadTextFile(act.getResources(), mTextEditor, mTextfile);
+                String restoredDraft = (savedInstanceState != null)
+                        ? savedInstanceState.getString(KEY_DRAFT_TEXT)
+                        : null;
+                if (restoredDraft != null) {
+                    mTextEditor.setText(restoredDraft);
                 } else {
-                    mTextEditor.setText("<Cannot load file>");
+                    FragmentActivity act = getActivity();
+                    if (act != null) {
+                        AsyncProgressFragment frag = new AsyncProgressFragment();
+                        act.getSupportFragmentManager().beginTransaction().add(frag, "frag_loadtext").commit();
+                        frag.loadTextFile(act.getResources(), mTextEditor, mTextfile);
+                    } else {
+                        mTextEditor.setText("<Cannot load file>");
+                    }
                 }
             }
             return mTextEditor;
         }
 
-        private boolean saveFile() {
-            if (mTextfile == null) {
-                Toast.makeText(getContext(), "Error: could not save", Toast.LENGTH_LONG).show();
-                return false;
+        @Override
+        public void onSaveInstanceState(@NonNull Bundle outState) {
+            super.onSaveInstanceState(outState);
+            if (mTextEditor != null) {
+                Editable editable = mTextEditor.getText();
+                if (editable != null && editable.length() <= MAX_SAVED_STATE_CHARS) {
+                    outState.putString(KEY_DRAFT_TEXT, editable.toString());
+                }
             }
-            try {
-                FileWriter writer = new FileWriter(mTextfile);
-                writer.write(mTextEditor.getText().toString());
-                writer.flush();
-                writer.close();
-                Toast.makeText(getContext(), "Saved " + mTextfile.getName(), Toast.LENGTH_SHORT).show();
-            } catch (IOException e) {
-                Toast.makeText(getContext(), "Error: could not save " + mTextfile.getName(), Toast.LENGTH_LONG).show();
-                return false;
+        }
+
+        private void saveFile() {
+            Context ctx = getContext();
+            if (mTextfile == null || mTextEditor == null || ctx == null) {
+                if (ctx != null) {
+                    Toast.makeText(ctx, "Error: could not save", Toast.LENGTH_LONG).show();
+                }
+                return;
             }
-            return true;
+            Editable editable = mTextEditor.getText();
+            saveTextFileAsync(ctx, mTextfile, (editable != null) ? editable.toString() : "");
         }
 
         private void toggleLineNumbers() {

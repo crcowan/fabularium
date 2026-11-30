@@ -496,9 +496,6 @@ private fun CharInputDockContent(
                         .alpha(0f)
                         .focusRequester(focusRequester)
                         .onPreviewKeyEvent { keyEvent ->
-                            if (keyEvent.type != KeyEventType.KeyDown) {
-                                return@onPreviewKeyEvent false
-                            }
                             val mapped = when (keyEvent.key) {
                                 Key.DirectionUp -> GLKConstants.keycode_Up
                                 Key.DirectionDown -> GLKConstants.keycode_Down
@@ -511,12 +508,15 @@ private fun CharInputDockContent(
                                 Key.PageUp -> GLKConstants.keycode_PageUp
                                 Key.PageDown -> GLKConstants.keycode_PageDown
                                 else -> null
-                            }
-                            if (mapped != null) {
-                                onSubmitCharCode(mapped)
-                                true
-                            } else {
-                                false
+                            } ?: return@onPreviewKeyEvent false
+                            when (keyEvent.type) {
+                                KeyEventType.KeyDown -> {
+                                    onSubmitCharCode(mapped)
+                                    true
+                                }
+                                // Consume paired KeyUp so GLKActivity.dispatchKeyEvent cannot double-dispatch.
+                                KeyEventType.KeyUp -> true
+                                else -> false
                             }
                         }
                 )

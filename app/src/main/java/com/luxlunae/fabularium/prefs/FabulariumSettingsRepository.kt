@@ -88,7 +88,7 @@ class FabulariumSettingsRepository(context: Context) {
     }
 
     fun setBorderEnabled(enabled: Boolean) {
-        updateString(PreferencesActivity.KEY_PREF_BORDER_STYLE, if (enabled) "1" else "0")
+        updateString(PreferencesActivity.KEY_PREF_BORDER_STYLE, encodeBorderPreference(enabled))
     }
 
     private fun readState(): FabulariumSettingsState {
@@ -98,7 +98,7 @@ class FabulariumSettingsRepository(context: Context) {
             textBufLeadingMult = readFloatPref(PreferencesActivity.KEY_PREF_DEFAULT_LEADING_TEXT_BUF, 1.2f, 1.0f, 2.5f),
             winBgColor = prefs.getString(PreferencesActivity.KEY_PREF_WIN_BGCOLOR, "white") ?: "white",
             syncScreenBackground = prefs.getBoolean(PreferencesActivity.KEY_PREF_SYNC_SCREEN_BACKGROUND, true),
-            showWindowBorders = (prefs.getString(PreferencesActivity.KEY_PREF_BORDER_STYLE, "1") ?: "1") != "0",
+            showWindowBorders = isBorderPreferenceEnabled(prefs.getString(PreferencesActivity.KEY_PREF_BORDER_STYLE, "1")),
             autoResizeImages = prefs.getBoolean(PreferencesActivity.KEY_PREF_DEFAULT_AUTO_RESIZE_LARGE_IMAGES, true),
             enableGraphics = prefs.getBoolean(PreferencesActivity.KEY_PREF_ENABLE_GRAPHICS, true),
             enableSounds = prefs.getBoolean(PreferencesActivity.KEY_PREF_ENABLE_SOUNDS, true),
@@ -134,5 +134,17 @@ class FabulariumSettingsRepository(context: Context) {
     private fun readFloatPref(key: String, defaultValue: Float, min: Float, max: Float): Float {
         val raw = prefs.getString(key, null) ?: return defaultValue
         return raw.toFloatOrNull()?.coerceIn(min, max) ?: defaultValue
+    }
+
+    companion object {
+        /**
+         * Encodes the Compose settings switch to GLK border style values in `arrays.xml`:
+         * `"0"` = always show borders, `"1"` = never show borders, `"2"` = game decides.
+         */
+        @JvmStatic
+        fun encodeBorderPreference(enabled: Boolean): String = if (enabled) "0" else "1"
+
+        @JvmStatic
+        fun isBorderPreferenceEnabled(rawValue: String?): Boolean = (rawValue ?: "1") != "1"
     }
 }

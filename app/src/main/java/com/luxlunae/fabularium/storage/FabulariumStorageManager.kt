@@ -82,6 +82,9 @@ object FabulariumStorageManager {
     private const val ADRIFT_SUBDIR = "Adrift/"
 
     private const val COPY_BUFFER_SIZE = 16 * 1024
+    const val DEFAULT_MAX_ZIP_ENTRIES = 1024
+    const val DEFAULT_MAX_ZIP_ENTRY_BYTES = 128L * 1024L * 1024L
+    const val DEFAULT_MAX_ZIP_TOTAL_BYTES = 256L * 1024L * 1024L
 
     private val KNOWN_STORY_EXTENSIONS = setOf(
         "z1", "z2", "z3", "z4", "z5", "z6", "z7", "z8",
@@ -272,10 +275,15 @@ object FabulariumStorageManager {
                     if (!targetDir.mkdirs()) {
                         throw IOException("Failed to create folder ${targetDir.absolutePath}")
                     }
-                    cr.openInputStream(uri)?.use { input ->
-                        val extracted = extractZipSafely(input, targetDir)
-                        selectPlayableOrAllFiles(extracted)
-                    } ?: throw IOException("Could not open SAF input stream for $displayName")
+                    try {
+                        cr.openInputStream(uri)?.use { input ->
+                            val extracted = extractZipSafely(input, targetDir)
+                            selectPlayableOrAllFiles(extracted)
+                        } ?: throw IOException("Could not open SAF input stream for $displayName")
+                    } catch (e: Exception) {
+                        targetDir.deleteRecursively()
+                        throw e
+                    }
                 } else {
                     val targetFile = resolveUniqueFile(gamesDir, displayName)
                     cr.openInputStream(uri)?.use { input ->
@@ -605,45 +613,86 @@ object FabulariumStorageManager {
     }
 
     @JvmStatic
+    @JvmOverloads
     @Throws(IOException::class)
-    fun extractZipSafely(zipInput: InputStream, destinationDir: File): List<File> {
+    fun extractZipSafely(
+        zipInput: InputStream,
+        destinationDir: File,
+        maxEntries: Int = DEFAULT_MAX_ZIP_ENTRIES,
+        maxTotalBytes: Long = DEFAULT_MAX_ZIP_TOTAL_BYTES,
+        maxEntryBytes: Long = DEFAULT_MAX_ZIP_ENTRY_BYTES
+    ): List<File> {
         val extracted = mutableListOf<File>()
+        val createdDirs = mutableListOf<File>()
         val canonicalDestPrefix = destinationDir.canonicalPath.let {
             if (it.endsWith(File.separator)) it else it + File.separator
         }
 
-        ZipInputStream(BufferedInputStream(zipInput, COPY_BUFFER_SIZE)).use { zis ->
-            val buffer = ByteArray(COPY_BUFFER_SIZE)
-            var entry: ZipEntry? = zis.nextEntry
-            while (entry != null) {
-                val entryName = entry.name.replace('\\', '/')
-                val outFile = File(destinationDir, entryName)
-                if (!outFile.canonicalPath.startsWith(canonicalDestPrefix)) {
-                    throw IOException("Blocked unsafe zip entry: ${entry.name}")
-                }
-                if (entry.isDirectory) {
-                    if (!outFile.exists() && !outFile.mkdirs()) {
-                        throw IOException("Could not create zip directory: ${outFile.absolutePath}")
+        try {
+            ZipInputStream(BufferedInputStream(zipInput, COPY_BUFFER_SIZE)).use { zis ->
+                val buffer = ByteArray(COPY_BUFFER_SIZE)
+                var entry: ZipEntry? = zis.nextEntry
+                var entryCount = 0
+                var totalBytes = 0L
+
+                while (entry != null) {
+                    entryCount++
+                    if (entryCount > maxEntries) {
+                        throw IOException("Archive exceeds maximum allowed entries ($maxEntries)")
                     }
-                } else {
-                    val parent = outFile.parentFile
-                    if (parent != null && !parent.exists() && !parent.mkdirs()) {
-                        throw IOException("Could not create parent directory: ${parent.absolutePath}")
+                    val entryName = entry.name.replace('\\', '/').trimStart('/')
+                    if (entryName.isEmpty()) {
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                        continue
                     }
-                    BufferedOutputStream(FileOutputStream(outFile), COPY_BUFFER_SIZE).use { bos ->
-                        var read = zis.read(buffer)
-                        while (read != -1) {
-                            bos.write(buffer, 0, read)
-                            read = zis.read(buffer)
+                    val outFile = File(destinationDir, entryName)
+                    if (!outFile.canonicalPath.startsWith(canonicalDestPrefix)) {
+                        throw IOException("Blocked unsafe zip entry: ${entry.name}")
+                    }
+                    if (entry.isDirectory) {
+                        if (!outFile.exists()) {
+                            if (!outFile.mkdirs()) {
+                                throw IOException("Could not create zip directory: ${outFile.absolutePath}")
+                            }
+                            createdDirs.add(outFile)
+                        }
+                    } else {
+                        val parent = outFile.parentFile
+                        if (parent != null && !parent.exists()) {
+                            if (!parent.mkdirs()) {
+                                throw IOException("Could not create parent directory: ${parent.absolutePath}")
+                            }
+                            createdDirs.add(parent)
+                        }
+                        var entryBytes = 0L
+                        extracted.add(outFile)
+                        BufferedOutputStream(FileOutputStream(outFile), COPY_BUFFER_SIZE).use { bos ->
+                            var read = zis.read(buffer)
+                            while (read != -1) {
+                                entryBytes += read
+                                totalBytes += read
+                                if (entryBytes > maxEntryBytes) {
+                                    throw IOException("Archive entry exceeds size limit (${entry.name})")
+                                }
+                                if (totalBytes > maxTotalBytes) {
+                                    throw IOException("Archive exceeds uncompressed size limit ($maxTotalBytes bytes)")
+                                }
+                                bos.write(buffer, 0, read)
+                                read = zis.read(buffer)
+                            }
                         }
                     }
-                    extracted.add(outFile)
+                    zis.closeEntry()
+                    entry = zis.nextEntry
                 }
-                zis.closeEntry()
-                entry = zis.nextEntry
             }
+            return extracted
+        } catch (t: Throwable) {
+            extracted.asReversed().forEach { it.delete() }
+            createdDirs.asReversed().forEach { it.delete() }
+            throw t
         }
-        return extracted
     }
 
     private fun selectPlayableOrAllFiles(files: List<File>): List<File> {

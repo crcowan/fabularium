@@ -1,6 +1,7 @@
 package com.luxlunae.fabularium.prefs
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -76,5 +77,15 @@ class QuickCommandChipTest {
         hist = CommandTranscriptInputHelper.recordHistory(hist, "save", maxEntries = 3)
         assertEquals(listOf("save", "n", "look"), hist)
         assertTrue(hist.size <= 3)
+    }
+
+    @Test
+    fun borderPreference_mapsEnabledToZeroAndDisabledToOne() {
+        assertEquals("0", FabulariumSettingsRepository.encodeBorderPreference(true))
+        assertEquals("1", FabulariumSettingsRepository.encodeBorderPreference(false))
+        assertTrue(FabulariumSettingsRepository.isBorderPreferenceEnabled("0"))
+        assertFalse(FabulariumSettingsRepository.isBorderPreferenceEnabled("1"))
+        assertTrue(FabulariumSettingsRepository.isBorderPreferenceEnabled("2"))
+        assertFalse(FabulariumSettingsRepository.isBorderPreferenceEnabled(null))
     }
 }

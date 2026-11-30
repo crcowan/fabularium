@@ -20,6 +20,7 @@
 package com.luxlunae.glk;
 
 import android.annotation.SuppressLint;
+import android.content.ActivityNotFoundException;
 import androidx.lifecycle.ViewModelProvider;
 import android.content.DialogInterface;
 import android.content.Intent;
@@ -125,15 +126,42 @@ public class GLKActivity extends FragmentActivity
         if (gameFormat == null) {
             gameFormat = "";
         }
-        if (!"html".equals(gameFormat)) {
-            // The first time this is called it creates a new ViewModel instance
-            // When called again during same application lifecycle, it will return pre-existing instance
-            mModel = new ViewModelProvider(this).get(GLKModel.class);
+        String gamePath = intent.getStringExtra(MainActivity.GAME_PATH);
+
+        if ("html".equals(gameFormat)) {
+            if (gamePath == null) {
+                GLKLogger.error("GLKActivity: intent does not include a game path. Cannot run HTML game.");
+                finish();
+                return;
+            }
+            Parcelable p = intent.getParcelableExtra(MainActivity.USER_PREFS);
+            ParcelableSharedPrefs sharedPref = (p instanceof ParcelableSharedPrefs) ? (ParcelableSharedPrefs) p : null;
+            boolean enableJs = sharedPref == null || sharedPref.getBoolean(PreferencesActivity.KEY_PREF_HTML_ENABLE_JS, true);
+            boolean enableDom = sharedPref == null || sharedPref.getBoolean(PreferencesActivity.KEY_PREF_HTML_ENABLE_DOM, true);
+            boolean enableZoom = sharedPref == null || sharedPref.getBoolean(PreferencesActivity.KEY_PREF_HTML_ENABLE_ZOOM, true);
+            boolean displayZoom = sharedPref != null && sharedPref.getBoolean(PreferencesActivity.KEY_PREF_HTML_DISPLAY_ZOOM, false);
+            boolean loadOverview = sharedPref != null && sharedPref.getBoolean(PreferencesActivity.KEY_PREF_HTML_LOAD_OVEVIEW, false);
+            boolean useWideViewport = sharedPref != null && sharedPref.getBoolean(PreferencesActivity.KEY_PREF_HTML_USE_WIDE_VIEWPORT, false);
+
+            ComposeActivityHosts.attachHtmlContent(
+                    this,
+                    gamePath,
+                    enableJs,
+                    enableDom,
+                    enableZoom,
+                    displayZoom,
+                    loadOverview,
+                    useWideViewport
+            );
+            return;
         }
+
+        // The first time this is called it creates a new ViewModel instance
+        // When called again during same application lifecycle, it will return pre-existing instance
+        mModel = new ViewModelProvider(this).get(GLKModel.class);
 
         if (savedInstanceState == null) {
             GLKLogger.debug("Creating new GLKActivity...");
-            String gamePath = intent.getStringExtra(MainActivity.GAME_PATH);
             if (gamePath == null) {
                 GLKLogger.error("GLKActivity: intent does not include a game path. Cannot run game, sorry.");
                 finish();
@@ -141,10 +169,6 @@ public class GLKActivity extends FragmentActivity
             }
             String gameIFID = intent.getStringExtra(MainActivity.GAME_IFID);
             if (gameIFID == null) {
-                // We use the IFID to work out which folder to save the game's data, save files, etc. into.
-                // If there is no IFID specified, in the interests of still being able to run the game we'll
-                // default to ????, but also warn the user in the log that this may lead to clashes with other
-                // games missing IFIDS re saves, data, etc.
                 GLKLogger.warn("GLKActivity: intent does not include a game IFID. Defaulting to ????. Please note this means your game will share its data (including saves) with any other games that don't have an IFID, meaning that you may find incompatible saves for the other games appearing when you type 'restore', etc.");
                 gameIFID = "????";
             }
@@ -156,73 +180,71 @@ public class GLKActivity extends FragmentActivity
                 return;
             }
 
-            // Note: we need to retrieve the ParcelableSharedPrefs object that was (hopefully) sent by the
-            // calling Activity, rather than calling PreferenceManager.getDefaultSharedPreferences(<Context>),
-            // as SharedPreferences objects may not have a consistent state across processes.
-            //
-            // See https://developer.android.com/reference/android/content/SharedPreferences.html:
-            //
-            //       "Note: This class does not support use across multiple processes."
-            //
             ParcelableSharedPrefs sharedPref = (ParcelableSharedPrefs) p;
-            if ("html".equals(gameFormat)) {
-                boolean enableJs = sharedPref.getBoolean(PreferencesActivity.KEY_PREF_HTML_ENABLE_JS, true);
-                boolean enableDom = sharedPref.getBoolean(PreferencesActivity.KEY_PREF_HTML_ENABLE_DOM, true);
-                boolean enableZoom = sharedPref.getBoolean(PreferencesActivity.KEY_PREF_HTML_ENABLE_ZOOM, true);
-                boolean displayZoom = sharedPref.getBoolean(PreferencesActivity.KEY_PREF_HTML_DISPLAY_ZOOM, false);
-                boolean loadOverview = sharedPref.getBoolean(PreferencesActivity.KEY_PREF_HTML_LOAD_OVEVIEW, false);
-                boolean useWideViewport = sharedPref.getBoolean(PreferencesActivity.KEY_PREF_HTML_USE_WIDE_VIEWPORT, false);
+            // 1. Initialise GLKModel (and its embedded GlkSessionRepository)
+            mModel.initialise(sharedPref, gamePath, gameFormat, gameIFID);
+            mModel.attachToScreen(null);
+            mModel.attachToFragmentManager(null);
+            mModel.bindActivity(this);
 
-                ComposeActivityHosts.attachHtmlContent(
-                        this,
-                        gamePath,
-                        enableJs,
-                        enableDom,
-                        enableZoom,
-                        displayZoom,
-                        loadOverview,
-                        useWideViewport
-                );
-            } else {
-                // 1. Initialise GLKModel (and its embedded GlkSessionRepository)
-                mModel.initialise(sharedPref, gamePath, gameFormat, gameIFID);
+            // 2. Create the controller thread (starts once Compose reports initial viewport bounds + TTS ready)
+            mController = GLKController.create(mModel, this);
+            mModel.mControllerThread = mController;
+
+            // 3. Initialise TextToSpeech if enabled
+            initTtsIfNeeded();
+
+            // 4. Attach Jetpack Compose Material 3 Glk player UI
+            Window win = getWindow();
+            if (win != null) {
+                win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            }
+            ComposeActivityHosts.attachGlkContent(this, mModel, mModel.getSessionRepository());
+        } else {
+            GLKLogger.debug("Restoring state of GLKActivity...");
+            if (mModel != null) {
                 mModel.attachToScreen(null);
                 mModel.attachToFragmentManager(null);
-
-                // 2. Create the controller thread (starts once Compose reports initial viewport bounds + TTS ready)
-                mController = GLKController.create(mModel, this);
-
-                // 3. Initialise TextToSpeech if enabled
-                if (mModel.mEnableTextToSpeech) {
-                    mTTSDone = false;
-                    Intent checkIntent = new Intent();
-                    checkIntent.setAction(TextToSpeech.Engine.ACTION_CHECK_TTS_DATA);
-                    startActivityForResult(checkIntent, CHECK_TTS_DATA);
-                } else {
-                    mTTSDone = true;
-                    mTts = null;
+                mModel.bindActivity(this);
+                mController = mModel.mControllerThread;
+                if (mController == null) {
+                    mController = GLKController.create(mModel, this);
+                    mModel.mControllerThread = mController;
                 }
-
-                // 4. Attach Jetpack Compose Material 3 Glk player UI
+                initTtsIfNeeded();
                 Window win = getWindow();
                 if (win != null) {
                     win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
                 }
                 ComposeActivityHosts.attachGlkContent(this, mModel, mModel.getSessionRepository());
             }
+        }
+    }
+
+    private void initTtsIfNeeded() {
+        if (mModel != null && mModel.mEnableTextToSpeech) {
+            mTTSDone = false;
+            try {
+                Intent checkIntent = new Intent(TextToSpeech.Engine.ACTION_CHECK_TTS_DATA);
+                startActivityForResult(checkIntent, CHECK_TTS_DATA);
+            } catch (ActivityNotFoundException e) {
+                GLKLogger.warn("GLKActivity: no TTS check activity found; disabling TTS for this session.");
+                mTts = null;
+                mTTSDone = true;
+                startControllerIfReady();
+            }
         } else {
-            GLKLogger.debug("Restoring state of GLKActivity...");
-            if (mModel != null) {
-                mModel.attachToScreen(null);
-                mModel.attachToFragmentManager(null);
-                if (mModel.mEnableTextToSpeech) {
-                    Intent checkIntent = new Intent();
-                    checkIntent.setAction(TextToSpeech.Engine.ACTION_CHECK_TTS_DATA);
-                    startActivityForResult(checkIntent, CHECK_TTS_DATA);
-                } else {
-                    mTts = null;
-                }
-                ComposeActivityHosts.attachGlkContent(this, mModel, mModel.getSessionRepository());
+            mTTSDone = true;
+            mTts = null;
+        }
+    }
+
+    private void startControllerIfReady() {
+        if (mController != null && !mController.isAlive() && mScreenReady && mTTSDone) {
+            try {
+                mController.start();
+            } catch (IllegalThreadStateException e) {
+                GLKLogger.warn("GLKActivity: controller thread is already started.");
             }
         }
     }
@@ -406,12 +428,24 @@ public class GLKActivity extends FragmentActivity
      */
     @Override
     public void onDestroy() {
+        if (mTts != null) {
+            try {
+                mTts.stop();
+                mTts.shutdown();
+            } catch (Exception ignored) {
+                // Ignore TTS engine teardown errors during destroy.
+            }
+            mTts = null;
+        }
+
         // This should only ever be called on UI thread
         if (isFinishing()) {
             GLKLogger.debug("Finishing GLKActivity...");
 
             // Tell the model to shut down
             if (mModel != null) {
+                mModel.bindActivity(null);
+                mModel.mControllerThread = null;
                 mModel.shutdown();
                 mModel = null;
             }
@@ -422,26 +456,19 @@ public class GLKActivity extends FragmentActivity
                 mScreen = null;
             }
 
-            if (mTts != null) {
-                // From the Android developer docs for the TextToSpeech class:
-                //   "Releases the resources used by the TextToSpeech engine. It is good practice
-                //    for instance to call this method in the onDestroy() method of an Activity
-                //    so the TextToSpeech engine can be cleanly stopped."
-                mTts.shutdown();
-                mTts = null;
-            }
-
-            // We assume by this stage terp and model already shutdown
-            // Now we just need to shutdown the View and any other UI stuff,
-            // then join back the threads
+            // We assume by this stage terp and model already shutdown; do a short bounded wait only
+            // so a blocked interpreter cannot stall the UI thread into an ANR.
             if (mController != null) {
-                // Tell the worker thread to die, then
-                // wait for it to join back to this UI thread
                 mController.interrupt();
                 try {
-                    mController.join();
-                    GLKLogger.debug("Successfully terminated game terp thread.");
+                    mController.join(350);
+                    if (mController.isAlive()) {
+                        GLKLogger.warn("Game terp thread did not terminate within 350ms; continuing teardown.");
+                    } else {
+                        GLKLogger.debug("Successfully terminated game terp thread.");
+                    }
                 } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                     GLKLogger.debug("Exception raised while terminating game terp thread: " + e.getMessage());
                 }
                 mController = null;
@@ -450,7 +477,10 @@ public class GLKActivity extends FragmentActivity
             GLKLogger.debug("Shutting down logger and finishing...");
             GLKLogger.shutdown();
         } else {
-            GLKLogger.error("FIXME: GLKActivity: onDestroy() called by system to save memory...");
+            if (mModel != null) {
+                mModel.bindActivity(null);
+            }
+            GLKLogger.debug("GLKActivity: onDestroy() called by system for recreation/memory reclaim.");
         }
         super.onDestroy();
     }
@@ -483,15 +513,11 @@ public class GLKActivity extends FragmentActivity
             mLastViewportWidth = w;
             mLastViewportHeight = h;
             GLKLogger.debug("GLKActivity: screen size set to " + w + " x " + h + " pixels.");
-            mModel.setScreenSize(new Point(w, h));
-            mScreenReady = true;
-            if (mController != null && !mController.isAlive() && mTTSDone) {
-                try {
-                    mController.start();
-                } catch (IllegalThreadStateException e) {
-                    GLKLogger.warn("GLKActivity: onScreenSizeChanged: trying to start a thread that has already started!");
-                }
+            if (mModel != null) {
+                mModel.setScreenSize(new Point(w, h));
             }
+            mScreenReady = true;
+            startControllerIfReady();
         }
     }
 
@@ -646,7 +672,7 @@ public class GLKActivity extends FragmentActivity
             return true;
         }
         if (mModel != null && mModel.getSessionRepository().getUiState().getValue().getActiveInput() instanceof GlkInputRequest.Char) {
-            if (event.getAction() == KeyEvent.ACTION_UP && !event.isSystem()) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0 && !event.isSystem()) {
                 int keyCode = event.getKeyCode();
                 int primaryCode;
                 switch (keyCode) {
@@ -721,6 +747,13 @@ public class GLKActivity extends FragmentActivity
      */
     @Override
     public void onInit(int status) {
+        if (mModel == null || isFinishing() || isDestroyed()) {
+            if (mTts != null) {
+                mTts.shutdown();
+                mTts = null;
+            }
+            return;
+        }
         if (status == TextToSpeech.ERROR) {
             GLKLogger.error("GLKActivity: Android cannot initialise the text to speech engine. TTS will be disabled for this session.");
             mTts = null;
@@ -754,11 +787,8 @@ public class GLKActivity extends FragmentActivity
 
         mTTSDone = true;
         if (mScreenReady) {
-            // if the screen is not yet ready, the controller will be initialised in the
-            // onScreenSizeChanged() callback. We assume onInit and onScreenSizeChanged will
-            // be called by the same thread (the UI / main thread) so no synchronisation is needed.
             if (mController != null) {
-                mController.start();
+                startControllerIfReady();
             } else {
                 GLKLogger.error("GLKActivity: onInit (TTS): Cannot start terp as the controller object is null,");
                 finish();
@@ -812,6 +842,7 @@ public class GLKActivity extends FragmentActivity
      */
     @Override
     protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == CHECK_TTS_DATA) {
             // As per recommendation on official Android developer's blog at
             // https://android-developers.googleblog.com/2009/09/introduction-to-text-to-speech-in.html
@@ -820,9 +851,15 @@ public class GLKActivity extends FragmentActivity
                 mTts = new TextToSpeech(this, this);
             } else {
                 // missing data, install it
-                Intent installIntent = new Intent();
-                installIntent.setAction(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA);
-                startActivity(installIntent);
+                try {
+                    Intent installIntent = new Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA);
+                    startActivity(installIntent);
+                } catch (ActivityNotFoundException e) {
+                    GLKLogger.warn("GLKActivity: no TTS data installer available; disabling TTS for this session.");
+                    mTts = null;
+                    mTTSDone = true;
+                    startControllerIfReady();
+                }
             }
         }
     }

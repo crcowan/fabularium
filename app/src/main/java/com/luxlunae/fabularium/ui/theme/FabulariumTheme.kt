@@ -23,13 +23,25 @@ private val LightColors = lightColorScheme(
     onSecondaryContainer = Color(0xFF2B160B),
     tertiary = Color(0xFF3E6852),
     onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFC0EED2),
+    onTertiaryContainer = Color(0xFF002113),
+    error = Color(0xFFBA1A1A),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFFDAD6),
+    onErrorContainer = Color(0xFF410002),
     background = Color(0xFFFAF8F5),
     onBackground = Color(0xFF1C1B18),
     surface = Color(0xFFFAF8F5),
     onSurface = Color(0xFF1C1B18),
     surfaceVariant = Color(0xFFE7E2D8),
     onSurfaceVariant = Color(0xFF49463E),
-    outline = Color(0xFF7A766C)
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF5F2EC),
+    surfaceContainer = Color(0xFFEFECE4),
+    surfaceContainerHigh = Color(0xFFEAE6DD),
+    surfaceContainerHighest = Color(0xFFE4E0D7),
+    outline = Color(0xFF7A766C),
+    outlineVariant = Color(0xFFCBC6BA)
 )
 
 private val DarkColors = darkColorScheme(
@@ -43,13 +55,25 @@ private val DarkColors = darkColorScheme(
     onSecondaryContainer = Color(0xFFFFDBD0),
     tertiary = Color(0xFFA4D2B7),
     onTertiary = Color(0xFF0C3825),
+    tertiaryContainer = Color(0xFF264F3B),
+    onTertiaryContainer = Color(0xFFC0EED2),
+    error = Color(0xFFFFB4AB),
+    onError = Color(0xFF690005),
+    errorContainer = Color(0xFF93000A),
+    onErrorContainer = Color(0xFFFFDAD6),
     background = Color(0xFF141311),
     onBackground = Color(0xFFE7E2DC),
     surface = Color(0xFF141311),
     onSurface = Color(0xFFE7E2DC),
     surfaceVariant = Color(0xFF49463E),
     onSurfaceVariant = Color(0xFFCCC6BA),
-    outline = Color(0xFF959085)
+    surfaceContainerLowest = Color(0xFF0F0E0C),
+    surfaceContainerLow = Color(0xFF1D1B18),
+    surfaceContainer = Color(0xFF211F1C),
+    surfaceContainerHigh = Color(0xFF2C2A26),
+    surfaceContainerHighest = Color(0xFF373530),
+    outline = Color(0xFF959085),
+    outlineVariant = Color(0xFF49463E)
 )
 
 @Composable

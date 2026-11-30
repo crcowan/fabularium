@@ -442,6 +442,10 @@ jint JNI_OnLoad(JavaVM* vm, void* reserved)
   return JNI_VERSION_1_6;
 }
 
+static jbyteArray chunkData = NULL;
+static glui32 chunkNum = 0;
+static jbyteArray tadsData = NULL;
+
 void JNI_OnUnload(JavaVM *vm, void *reserved)
 {
   if ((*vm)->GetEnv(vm, (void**)(&env), JNI_VERSION_1_6) != JNI_OK) {
@@ -449,15 +453,17 @@ void JNI_OnUnload(JavaVM *vm, void *reserved)
     return;
   }
 
-  (*env)->DeleteGlobalRef(env, GLKModel_class);
-  (*env)->DeleteGlobalRef(env, GLKModel_obj);
-  (*env)->DeleteGlobalRef(env, GLKController_class);
-  (*env)->DeleteGlobalRef(env, GLKEvent_class);
-  (*env)->DeleteGlobalRef(env, GLKEvent_obj);
-  (*env)->DeleteGlobalRef(env, Point_class);
-  (*env)->DeleteGlobalRef(env, Point_obj);
-  (*env)->DeleteGlobalRef(env, TADSBannerInfo_class);
-  (*env)->DeleteGlobalRef(env, TADSBannerInfo_obj);
+  if (GLKModel_class != NULL) { (*env)->DeleteGlobalRef(env, GLKModel_class); GLKModel_class = NULL; }
+  if (GLKModel_obj != NULL) { (*env)->DeleteGlobalRef(env, GLKModel_obj); GLKModel_obj = NULL; }
+  if (GLKController_class != NULL) { (*env)->DeleteGlobalRef(env, GLKController_class); GLKController_class = NULL; }
+  if (GLKEvent_class != NULL) { (*env)->DeleteGlobalRef(env, GLKEvent_class); GLKEvent_class = NULL; }
+  if (GLKEvent_obj != NULL) { (*env)->DeleteGlobalRef(env, GLKEvent_obj); GLKEvent_obj = NULL; }
+  if (Point_class != NULL) { (*env)->DeleteGlobalRef(env, Point_class); Point_class = NULL; }
+  if (Point_obj != NULL) { (*env)->DeleteGlobalRef(env, Point_obj); Point_obj = NULL; }
+  if (TADSBannerInfo_class != NULL) { (*env)->DeleteGlobalRef(env, TADSBannerInfo_class); TADSBannerInfo_class = NULL; }
+  if (TADSBannerInfo_obj != NULL) { (*env)->DeleteGlobalRef(env, TADSBannerInfo_obj); TADSBannerInfo_obj = NULL; }
+  if (chunkData != NULL) { (*env)->DeleteGlobalRef(env, chunkData); chunkData = NULL; }
+  if (tadsData != NULL) { (*env)->DeleteGlobalRef(env, tadsData); tadsData = NULL; }
 }
 
 JNIEXPORT void JNICALL Java_com_luxlunae_glk_controller_GLKController_freeByteBuffer
@@ -468,11 +474,29 @@ JNIEXPORT void JNICALL Java_com_luxlunae_glk_controller_GLKController_freeByteBu
 void cleanup() {
   fab_telemetry_reader = NULL;
   fab_reset_cached_telemetry();
-  for (int i = 0; i < startdata.argc; i++) {
-    free(startdata.argv[i]);
+  if (startdata.argv != NULL) {
+    for (int i = 0; i < startdata.argc; i++) {
+      free(startdata.argv[i]);
+    }
+    free(startdata.argv);
+    startdata.argv = NULL;
   }
-  free(startdata.argv);
+  startdata.argc = 0;
   freeByteBuffers();
+  if (env != NULL) {
+    if (chunkData != NULL) {
+      (*env)->DeleteGlobalRef(env, chunkData);
+      chunkData = NULL;
+    }
+    if (tadsData != NULL) {
+      (*env)->DeleteGlobalRef(env, tadsData);
+      tadsData = NULL;
+    }
+    if (GLKModel_obj != NULL) {
+      (*env)->DeleteGlobalRef(env, GLKModel_obj);
+      GLKModel_obj = NULL;
+    }
+  }
 
   /* restore stdout and stderr */
   fflush(NULL);
@@ -510,21 +534,27 @@ JNIEXPORT jint JNICALL Java_com_luxlunae_glk_controller_GLKController_runTerp
 
   if (outFilePath != NULL) {
     const char *outFile = (*e)->GetStringUTFChars(e, outFilePath, 0);
-
-    /* redirect stdout and stderr to the logging file */
-    sout = dup(fileno(stdout));
-    serr = dup(fileno(stderr));
-    if (freopen(outFile, "w", stdout) == NULL) {
-      __android_log_write(ANDROID_LOG_ERROR, "glkstart.c", "runTerp: could not redirect stdout");
-      sout = -1;
-    }
-    if (freopen(outFile, "a", stderr) == NULL) {
-      __android_log_write(ANDROID_LOG_ERROR, "glkstart.c", "runTerp: could not redirect stderr.");
-      serr = -1;
+    if (outFile != NULL) {
+      /* redirect stdout and stderr to the logging file */
+      sout = dup(fileno(stdout));
+      serr = dup(fileno(stderr));
+      if (freopen(outFile, "w", stdout) == NULL) {
+        __android_log_write(ANDROID_LOG_ERROR, "glkstart.c", "runTerp: could not redirect stdout");
+        sout = -1;
+      }
+      if (freopen(outFile, "a", stderr) == NULL) {
+        __android_log_write(ANDROID_LOG_ERROR, "glkstart.c", "runTerp: could not redirect stderr.");
+        serr = -1;
+      }
+      (*e)->ReleaseStringUTFChars(e, outFilePath, outFile);
     }
   }
 
   const char *libName = (*e)->GetStringUTFChars(e, terpLibName, 0);
+  if (libName == NULL) {
+    cleanup();
+    return 5;
+  }
 
   /* Load dynamically loaded library */
   terp = dlopen(libName, RTLD_LAZY);
@@ -542,12 +572,14 @@ JNIEXPORT jint JNICALL Java_com_luxlunae_glk_controller_GLKController_runTerp
   terp_main = (g_main)dlsym(terp, "glk_main");
   if ((error = dlerror())) {
    fprintf(stderr, "Couldn't find glk_main: %s\n", error);
+   dlclose(terp);
    cleanup();
    return 5;
   }
   terp_startup_code = (g_startup_code)dlsym(terp, "glkunix_startup_code");
   if ((error = dlerror())) {
    fprintf(stderr, "Couldn't find glkunix_startup_code: %s\n", error);
+   dlclose(terp);
    cleanup();
    return 5;
   }
@@ -559,21 +591,37 @@ JNIEXPORT jint JNICALL Java_com_luxlunae_glk_controller_GLKController_runTerp
 
   /* Ensure the global environment variable is pointing to the terp thread */
   env = e;
+  if (GLKModel_obj != NULL) {
+    (*e)->DeleteGlobalRef(e, GLKModel_obj);
+    GLKModel_obj = NULL;
+  }
   GLKModel_obj = (*e)->NewGlobalRef(e, glkModel);
   initByteBuffers(5000);
 
   /* Get the arguments */
-  startdata.argc = (*e)->GetArrayLength(e, args);
-  startdata.argv = malloc(startdata.argc * sizeof(char*));
+  jsize argCount = (args != NULL) ? (*e)->GetArrayLength(e, args) : 0;
+  startdata.argc = (int)argCount;
+  startdata.argv = (argCount > 0) ? calloc((size_t)argCount, sizeof(char*)) : NULL;
+  if (argCount > 0 && startdata.argv == NULL) {
+    startdata.argc = 0;
+    dlclose(terp);
+    cleanup();
+    return 5;
+  }
   const char *a;
   
   printf("===========\nRunning ");
   for (i = 0; i < startdata.argc; i++) {
     jstring arg = (jstring) ((*e)->GetObjectArrayElement(e, args, i));
-    a = (*e)->GetStringUTFChars(e, arg, 0);
-    startdata.argv[i] = strdup(a);
-    (*e)->ReleaseStringUTFChars(e, arg, a);
-    printf("%s ", startdata.argv[i]);
+    if (arg != NULL) {
+      a = (*e)->GetStringUTFChars(e, arg, 0);
+      if (a != NULL) {
+        startdata.argv[i] = strdup(a);
+        (*e)->ReleaseStringUTFChars(e, arg, a);
+        printf("%s ", startdata.argv[i]);
+      }
+      (*e)->DeleteLocalRef(e, arg);
+    }
   }
   printf("\n===========\n\n");
 
@@ -645,8 +693,6 @@ void ___wrap_exit(int status) {
 
 /* Blorb calls */
 static giblorb_map_t *blorbmap = NULL;
-static jbyteArray chunkData;
-static glui32 chunkNum;
 
 giblorb_err_t giblorb_set_resource_map(strid_t file)
 {
@@ -698,12 +744,18 @@ Java_com_luxlunae_glk_model_GLKResourceManager_getBlorbResource(JNIEnv *e, jobje
   }
 
   /* send the chunk data back to the Java layer (or NULL if error/no data) */
+  if (chunkData != NULL) {
+    (*e)->DeleteGlobalRef(e, chunkData);
+    chunkData = NULL;
+  }
   jbyteArray arr = (*e)->NewByteArray(e, res.length);
   if (arr != NULL) {
     chunkData = (*e)->NewGlobalRef(e, arr);
     (*e)->DeleteLocalRef(e, arr);
-    (*e)->SetByteArrayRegion(e, chunkData, 0, res.length, (const jbyte*)res.data.ptr);
-    chunkNum = res.chunknum;
+    if (chunkData != NULL) {
+      (*e)->SetByteArrayRegion(e, chunkData, 0, res.length, (const jbyte*)res.data.ptr);
+      chunkNum = res.chunknum;
+    }
   }
   
   return chunkData;
@@ -718,8 +770,6 @@ JNIEXPORT void JNICALL Java_com_luxlunae_glk_model_GLKResourceManager_freeBlorbR
 }
 
 /* Additional terp-specific functions */
-
-static jbyteArray tadsData;
 
 char* tads_load_resource(const char *fname, const char *resname,
                        tads_resinfo *info) {
@@ -747,9 +797,20 @@ char* tads_load_resource(const char *fname, const char *resname,
     }
 
     /* seek to the resource */
-    fseek(fp, info->seek_pos, 0);
+    if (info->siz == 0 || fseek(fp, info->seek_pos, 0) != 0) {
+      fclose(fp);
+      return NULL;
+    }
     char* data = malloc(info->siz);
-    fread(data, info->siz, 1, fp);
+    if (data == NULL) {
+      fclose(fp);
+      return NULL;
+    }
+    if (fread(data, info->siz, 1, fp) != 1) {
+      free(data);
+      fclose(fp);
+      return NULL;
+    }
 
     /* we're done with the file - close it */
     fclose(fp);
@@ -764,7 +825,13 @@ JNIEXPORT jbyteArray JNICALL Java_com_luxlunae_glk_model_GLKResourceManager_getT
   // return the bytes of the resource or NULL if not found
   // when finished with the resource in the Java layer, you should free it by
   // calling freeTADSResource()
+  if (startdata.argv == NULL || startdata.argc <= 0 || resname == NULL) {
+    return NULL;
+  }
   char * respath = (char *)((*e)->GetStringUTFChars(e, resname, NULL));
+  if (respath == NULL) {
+    return NULL;
+  }
   tads_resinfo inf;
   const char* gamepath = startdata.argv[startdata.argc - 1];
   char* data = NULL;
@@ -783,11 +850,17 @@ JNIEXPORT jbyteArray JNICALL Java_com_luxlunae_glk_model_GLKResourceManager_getT
 
   /* send the data back to the Java layer (or NULL if error/no data) */
   if (data == NULL) return NULL;
+  if (tadsData != NULL) {
+    (*e)->DeleteGlobalRef(e, tadsData);
+    tadsData = NULL;
+  }
   jbyteArray arr = (*e)->NewByteArray(e, inf.siz);
   if (arr != NULL) {
     tadsData = (*e)->NewGlobalRef(e, arr);
     (*e)->DeleteLocalRef(e, arr);
-    (*e)->SetByteArrayRegion(e, tadsData, 0, inf.siz, (const jbyte*)data);
+    if (tadsData != NULL) {
+      (*e)->SetByteArrayRegion(e, tadsData, 0, inf.siz, (const jbyte*)data);
+    }
   }
   free(data);
 

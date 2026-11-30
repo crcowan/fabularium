@@ -7,7 +7,6 @@ import org.xml.sax.InputSource
 import java.io.File
 import java.io.StringReader
 import java.util.Locale
-import javax.xml.parsers.DocumentBuilderFactory
 
 enum class GameDocCategory(val label: String) {
     MANUAL("Manual"),
@@ -100,10 +99,8 @@ object IfdbXmlExtrasParser {
     fun parse(xml: String?): GameIfdbExtras {
         if (xml.isNullOrBlank()) return GameIfdbExtras()
         return try {
-            val dbf = DocumentBuilderFactory.newInstance().apply {
-                isCoalescing = true
-            }
-            val doc = dbf.newDocumentBuilder().parse(InputSource(StringReader(xml)))
+            val db = SecureXmlParserFactory.newSecureDocumentBuilder()
+            val doc = db.parse(InputSource(StringReader(xml)))
             val ifdbList = doc.getElementsByTagName("ifdb")
             if (ifdbList.length == 0) return GameIfdbExtras()
             val ifdbElem = ifdbList.item(0) as? Element ?: return GameIfdbExtras()

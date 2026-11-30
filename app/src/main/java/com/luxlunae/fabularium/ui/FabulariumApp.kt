@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.luxlunae.fabularium.FabLogger
 import com.luxlunae.fabularium.MainActivity
 import com.luxlunae.fabularium.PreferencesActivity
 import com.luxlunae.fabularium.R
@@ -85,11 +86,33 @@ fun FabulariumApp() {
     var pendingSaveImportGame by remember { mutableStateOf<GameLibraryItem?>(null) }
     var pendingSaveExportFile by remember { mutableStateOf<StagedSaveFile?>(null) }
 
+    val launchGuarded: (String, suspend () -> Unit) -> Unit = { actionLabel, block ->
+        scope.launch {
+            runCatching { block() }
+                .onFailure { err ->
+                    FabLogger.error("FabulariumApp: $actionLabel failed: ${err.message}")
+                    val detail = err.message?.takeIf { it.isNotBlank() }
+                    snackbarHostState.showSnackbar(
+                        if (detail != null) "$actionLabel failed: $detail" else "$actionLabel failed"
+                    )
+                }
+        }
+    }
+
     LaunchedEffect(Unit) {
         @Suppress("DEPRECATION")
         PreferenceManager.setDefaultValues(context, R.xml.preferences, false)
-        CoreAssetsInstaller.ensureCoreAssets(context, forceOverwrite = false)
-        libraryRepository.loadFromDb(settingsState.serverUrl)
+        runCatching {
+            CoreAssetsInstaller.ensureCoreAssets(context, forceOverwrite = false)
+            libraryRepository.loadFromDb(settingsState.serverUrl)
+        }.onFailure { err ->
+            FabLogger.error("FabulariumApp: initial startup failed: ${err.message}")
+            snackbarHostState.showSnackbar(
+                err.message?.takeIf { it.isNotBlank() }
+                    ?.let { "Library load error: $it" }
+                    ?: "Could not load story library"
+            )
+        }
     }
 
     LaunchedEffect(libraryState.statusMessage) {
@@ -102,7 +125,7 @@ fun FabulariumApp() {
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
-            scope.launch { libraryRepository.importStories(uris, settingsState.serverUrl) }
+            launchGuarded("Import stories") { libraryRepository.importStories(uris, settingsState.serverUrl) }
         }
     }
 
@@ -110,7 +133,7 @@ fun FabulariumApp() {
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { treeUri: Uri? ->
         if (treeUri != null) {
-            scope.launch { libraryRepository.importFolder(treeUri, settingsState.serverUrl) }
+            launchGuarded("Import folder") { libraryRepository.importFolder(treeUri, settingsState.serverUrl) }
         }
     }
 
@@ -120,7 +143,7 @@ fun FabulariumApp() {
         val game = pendingSaveImportGame
         pendingSaveImportGame = null
         if (uri != null && game != null) {
-            scope.launch {
+            launchGuarded("Import save") {
                 libraryRepository.importSaveForGame(game.ifid, GLKConstants.fileusage_SavedGame, uri)
             }
         }
@@ -132,7 +155,7 @@ fun FabulariumApp() {
         val save = pendingSaveExportFile
         pendingSaveExportFile = null
         if (uri != null && save != null) {
-            scope.launch { libraryRepository.exportSaveForGame(save.file, uri) }
+            launchGuarded("Export save") { libraryRepository.exportSaveForGame(save.file, uri) }
         }
     }
 
@@ -212,10 +235,10 @@ fun FabulariumApp() {
                             onImportStoriesClick = { importStoriesLauncher.launch(arrayOf("*/*")) },
                             onImportFolderClick = { importFolderLauncher.launch(null) },
                             onRefreshClick = {
-                                scope.launch { libraryRepository.rescanGamesDirectory(settingsState.serverUrl) }
+                                launchGuarded("Scan library") { libraryRepository.rescanGamesDirectory(settingsState.serverUrl) }
                             },
                             onFetchMissingCovers = {
-                                scope.launch {
+                                launchGuarded("Fetch covers") {
                                     libraryRepository.fetchMissingMetadataAndCovers(
                                         serverUrl = settingsState.serverUrl,
                                         forceAllMissing = true
@@ -225,7 +248,7 @@ fun FabulariumApp() {
                             onSelectGame = { libraryRepository.selectGame(it.ifid) },
                             onPlayGame = launchGame,
                             onFetchMetadata = { game ->
-                                scope.launch {
+                                launchGuarded("Fetch metadata") {
                                     libraryRepository.downloadMetadataFromIfdb(game.ifid, settingsState.serverUrl)
                                 }
                             },
@@ -241,10 +264,10 @@ fun FabulariumApp() {
                                 exportSaveLauncher.launch(save.fileName)
                             },
                             onDeleteSaveFile = { save ->
-                                scope.launch { libraryRepository.deleteSaveForGame(save.file) }
+                                launchGuarded("Delete save") { libraryRepository.deleteSaveForGame(save.file) }
                             },
                             onRemoveGame = { game, deleteFile ->
-                                scope.launch { libraryRepository.removeGame(game.ifid, deleteFile) }
+                                launchGuarded("Remove story") { libraryRepository.removeGame(game.ifid, deleteFile) }
                             },
                             modifier = Modifier.weight(1f)
                         )
@@ -263,7 +286,7 @@ fun FabulariumApp() {
                                     "html", "htm" -> "html"
                                     else -> "glulx"
                                 }
-                                scope.launch {
+                                launchGuarded("Add story to Library") {
                                     libraryRepository.addManualStory(
                                         file = file,
                                         title = file.nameWithoutExtension,

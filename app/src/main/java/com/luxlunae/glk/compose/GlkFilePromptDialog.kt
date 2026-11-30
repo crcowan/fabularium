@@ -79,6 +79,8 @@ fun GlkFilePromptDialog(
     var pendingRenameTarget by remember { mutableStateOf<StagedSaveFile?>(null) }
     var pendingDeleteTarget by remember { mutableStateOf<StagedSaveFile?>(null) }
     var pendingExportTarget by remember { mutableStateOf<StagedSaveFile?>(null) }
+    var pendingOverwriteTarget by remember { mutableStateOf<File?>(null) }
+    val requiresOverwriteConfirm = allowWrite && prompt.fileMode != GLKConstants.filemode_WriteAppend
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -153,7 +155,11 @@ fun GlkFilePromptDialog(
                                     File(prompt.gameDataDirPath),
                                     resolved
                                 )
-                                onSelectPath(target.absolutePath)
+                                if (requiresOverwriteConfirm && target.exists()) {
+                                    pendingOverwriteTarget = target
+                                } else {
+                                    onSelectPath(target.absolutePath)
+                                }
                             }
                         ) {
                             Text("Save")
@@ -186,7 +192,13 @@ fun GlkFilePromptDialog(
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onSelectPath(item.absolutePath) }
+                                    .clickable {
+                                        if (requiresOverwriteConfirm && item.file.exists()) {
+                                            pendingOverwriteTarget = item.file
+                                        } else {
+                                            onSelectPath(item.absolutePath)
+                                        }
+                                    }
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -303,6 +315,28 @@ fun GlkFilePromptDialog(
                     }
                 ) {
                     Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        )
+    }
+
+    pendingOverwriteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingOverwriteTarget = null },
+            title = { Text("Overwrite existing file?") },
+            text = { Text("Replace \"${target.name}\"? The previous contents will be overwritten.") },
+            dismissButton = {
+                TextButton(onClick = { pendingOverwriteTarget = null }) { Text("Cancel") }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val path = target.absolutePath
+                        pendingOverwriteTarget = null
+                        onSelectPath(path)
+                    }
+                ) {
+                    Text("Overwrite", color = MaterialTheme.colorScheme.error)
                 }
             }
         )

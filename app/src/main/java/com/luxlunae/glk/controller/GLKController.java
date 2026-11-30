@@ -61,6 +61,7 @@ import com.luxlunae.glk.view.window.GLKScreen;
 
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
+import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
@@ -1850,10 +1851,6 @@ public final class GLKController {
             GLKLogger.warn("glk_schannel_destroy: invalid channel id: " + chan);
             return;
         }
-        if (s.isPlaying()) {
-            s.stop();
-        }
-        s.release();
         m.mStreamMgr.closeStream(chan);
     }
 
@@ -1902,7 +1899,7 @@ public final class GLKController {
         }
 
         // If it's currently playing, stop it
-        if (s.isPlaying()) {
+        if (s.isPlayingSafe()) {
             s.stop();
         }
 
@@ -1959,7 +1956,7 @@ public final class GLKController {
             GLKLogger.warn("glk_schannel_set_volume: invalid channel id: " + chan);
             return;
         }
-        if (s.isPlaying()) {
+        if (s.isPlayingSafe()) {
             s.stop();
         }
     }
@@ -1985,7 +1982,7 @@ public final class GLKController {
             GLKLogger.warn("glk_schannel_pause: invalid channel id: " + chan);
             return;
         }
-        if (s.isPlaying()) {
+        if (s.isPlayingSafe()) {
             s.pause();
         }
     }
@@ -2008,7 +2005,7 @@ public final class GLKController {
             GLKLogger.warn("glk_schannel_unpause: invalid channel id: " + chan);
             return;
         }
-        if (!s.isPlaying()) {
+        if (!s.isPlayingSafe()) {
             s.start();
         }
     }
@@ -2033,8 +2030,8 @@ public final class GLKController {
             return;
         }
 
-        // glk volume ranges from 0 to 0x1000; map this to android which ranges from 0 to 1
-        float androidVol = (float) vol / 0x1000f;
+        // Glk volume ranges from 0 to 0x10000; map and clamp this to Android [0.0, 1.0].
+        float androidVol = Math.max(0f, Math.min(1.0f, (float) vol / (float) 0x10000));
         s.setVolume(androidVol, androidVol);
     }
 
@@ -4494,11 +4491,11 @@ public final class GLKController {
         @NonNull
         private final GLKModel mModel;
         @NonNull
-        private final GLKActivity mAct;
+        private final WeakReference<GLKActivity> mActRef;
 
         RunnableTerp(@NonNull GLKModel m, @NonNull GLKActivity a) {
             mModel = m;
-            mAct = a;
+            mActRef = new WeakReference<>(a);
         }
 
         private void fatalError(@NonNull String error) {
@@ -4610,12 +4607,14 @@ public final class GLKController {
                 GLKLogger.shutdown();
                 Process.killProcess(Process.myPid());
             } else {
-                mAct.runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        mAct.finish();
-                    }
-                });
+                GLKActivity activeAct = mModel.getBoundActivity();
+                if (activeAct == null) {
+                    activeAct = mActRef.get();
+                }
+                if (activeAct != null && !activeAct.isFinishing() && !activeAct.isDestroyed()) {
+                    final GLKActivity targetAct = activeAct;
+                    targetAct.runOnUiThread(targetAct::finish);
+                }
             }
         }
     }

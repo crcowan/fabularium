@@ -44,6 +44,9 @@ public class GLKSoundStream extends MediaPlayer implements GLKStream {
     private int mRock;
     private int mStreamId;
     private int mRandom = 100;  // the probability a sound will play on this channel, from 0 to 100
+    private boolean mReleased = false;
+    private boolean mHasDataSource = false;
+    private File mTempSoundFile = null;
 
     @Override
     public int getRock() {
@@ -67,15 +70,77 @@ public class GLKSoundStream extends MediaPlayer implements GLKStream {
 
     @Override
     public void close() {
-        if (isPlaying()) {
-            stop();
+        if (mReleased) {
+            deleteTempSoundFile();
+            return;
         }
-        setOnCompletionListener(null);
+        try {
+            if (isPlayingSafe()) {
+                stop();
+            }
+            setOnCompletionListener(null);
+        } catch (IllegalStateException ignored) {
+            // MediaPlayer may already be in end/error state during shutdown.
+        }
         release();
+    }
+
+    public boolean isPlayingSafe() {
+        if (mReleased || !mHasDataSource) {
+            return false;
+        }
+        try {
+            return super.isPlaying();
+        } catch (IllegalStateException e) {
+            return false;
+        }
+    }
+
+    @Override
+    public void reset() {
+        if (mReleased) {
+            deleteTempSoundFile();
+            return;
+        }
+        mHasDataSource = false;
+        super.reset();
+        deleteTempSoundFile();
+    }
+
+    @Override
+    public void release() {
+        if (mReleased) {
+            deleteTempSoundFile();
+            return;
+        }
+        mReleased = true;
+        mHasDataSource = false;
+        try {
+            super.release();
+        } finally {
+            deleteTempSoundFile();
+        }
+    }
+
+    public void setHasDataSource(boolean hasDataSource) {
+        mHasDataSource = hasDataSource;
+    }
+
+    private void deleteTempSoundFile() {
+        if (mTempSoundFile != null) {
+            if (mTempSoundFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                mTempSoundFile.delete();
+            }
+            mTempSoundFile = null;
+        }
     }
 
     @Override
     public void start() {
+        if (mReleased || !mHasDataSource) {
+            return;
+        }
         // Work out if we should play
         if (mRandGen.nextInt(100) <= mRandom) {
             super.start();
@@ -150,22 +215,38 @@ public class GLKSoundStream extends MediaPlayer implements GLKStream {
                 break;
         }
 
+        deleteTempSoundFile();
         final File tmpSound = File.createTempFile("glksnd", ext);
-        DataOutputStream out = new DataOutputStream(new FileOutputStream(tmpSound));
+        tmpSound.deleteOnExit();
+        boolean attached = false;
+        try {
+            try (DataOutputStream out = new DataOutputStream(new FileOutputStream(tmpSound))) {
+                if (audioType.equals("FORM")) {
+                    // Convert AIFF files to WAV as Android doesn't support the former
+                    // WAVE file format is specified at
+                    //		https://ccrma.stanford.edu/courses/422/projects/WaveFormat/
+                    try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(audioData))) {
+                        GLKSoundUtils.AIFF2WAV(in, out);
+                    }
+                } else {
+                    out.write(audioData);
+                }
+                out.flush();
+            }
 
-        if (audioType.equals("FORM")) {
-            // Convert AIFF files to WAV as Android doesn't support the former
-            // WAVE file format is specified at
-            //		https://ccrma.stanford.edu/courses/422/projects/WaveFormat/
-            DataInputStream in = new DataInputStream(new ByteArrayInputStream(audioData));
-            GLKSoundUtils.AIFF2WAV(in, out);
+            // Get the media player ready
+            reset();
+            mTempSoundFile = tmpSound;
+            try (FileInputStream fis = new FileInputStream(tmpSound)) {
+                setDataSource(fis.getFD());
+            }
+            mHasDataSource = true;
+            attached = true;
+        } finally {
+            if (!attached && tmpSound.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tmpSound.delete();
+            }
         }
-        out.write(audioData);
-        out.close();
-        FileInputStream fis = new FileInputStream(tmpSound);
-
-        // Get the media player ready
-        reset();
-        setDataSource(fis.getFD());
     }
 }

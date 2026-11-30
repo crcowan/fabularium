@@ -123,4 +123,56 @@ class FabulariumStorageManagerTest {
         assertTrue(FabulariumStorageManager.deleteStagedFile(renamed))
         assertFalse(renamed.exists())
     }
+
+    @Test
+    fun extractZipSafely_enforcesSizeCapAndCleansPartialFiles() {
+        val dest = tempFolder.newFolder("unzipped_bomb")
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            zos.putNextEntry(ZipEntry("first_ok.txt"))
+            zos.write("abcde".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("too_big.bin"))
+            zos.write(ByteArray(1024) { 0x41 })
+            zos.closeEntry()
+        }
+
+        var failed = false
+        try {
+            FabulariumStorageManager.extractZipSafely(
+                zipInput = ByteArrayInputStream(baos.toByteArray()),
+                destinationDir = dest,
+                maxEntries = 10,
+                maxTotalBytes = 200L,
+                maxEntryBytes = 200L
+            )
+        } catch (_: IOException) {
+            failed = true
+        }
+
+        assertTrue(failed)
+        assertFalse(File(dest, "first_ok.txt").exists())
+        assertFalse(File(dest, "too_big.bin").exists())
+    }
+
+    @Test(expected = IOException::class)
+    fun extractZipSafely_enforcesMaxEntryCount() {
+        val dest = tempFolder.newFolder("unzipped_many")
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            repeat(5) { idx ->
+                zos.putNextEntry(ZipEntry("f$idx.txt"))
+                zos.write("x".toByteArray())
+                zos.closeEntry()
+            }
+        }
+
+        FabulariumStorageManager.extractZipSafely(
+            zipInput = ByteArrayInputStream(baos.toByteArray()),
+            destinationDir = dest,
+            maxEntries = 3,
+            maxTotalBytes = 10_000L,
+            maxEntryBytes = 10_000L
+        )
+    }
 }

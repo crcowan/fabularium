@@ -316,7 +316,7 @@ int MAX_BB_REFS;
 void fatalError (const char * s) {
    /* Display a fatal error string and shutdown */
    char tmp[300];
-   sprintf(tmp, "*** fatal error: %s ***\n", s);
+   snprintf(tmp, sizeof(tmp), "*** fatal error: %s ***\n", (s != NULL) ? s : "(unknown)");
    glk_put_string(tmp);
    printf("%s", tmp);
    longjmp(term_buf, 4);

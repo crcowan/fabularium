@@ -214,32 +214,33 @@ public class IFictionDbHelper extends SQLiteOpenHelper implements AsyncProgressF
                     // Attempt to load metadata/cover image from the database trying each of the IFIDs
                     // until one works. If none of the IFIDs are already in the database, try to load the
                     // metadata/cover image from the underlying file instead.
-                    SQLiteDatabase db = dbHelper.getWritableDatabase();
-                    try {
-                        boolean metadataInDatabase = get(ifr, db);
-                        if (!metadataInDatabase) {
-                            IFictionRecord.opLoadMetadataFromFile(ifr, bbTemp);
-                        }
+                    boolean metadataInDatabase;
+                    synchronized (dbHelper) {
+                        SQLiteDatabase db = dbHelper.getWritableDatabase();
+                        metadataInDatabase = get(ifr, db);
+                    }
+                    if (!metadataInDatabase) {
+                        IFictionRecord.opLoadMetadataFromFile(ifr, bbTemp);
+                    }
 
-                        // Is the cover already saved to disk?  If not, attempt to extract it from the file.
-                        File f = new File(gameDataDir, "cover.png");
-                        if (!f.exists()) {
-                            IFictionRecord.opSaveCoverFromGameFile(c, ifr, bbTemp);
-                        }
+                    // Is the cover already saved to disk?  If not, attempt to extract it from the file.
+                    File f = new File(gameDataDir, "cover.png");
+                    if (!f.exists()) {
+                        IFictionRecord.opSaveCoverFromGameFile(c, ifr, bbTemp);
+                    }
 
-                        // If we've got to this point, we know we have a valid game (format is
-                        // recognised and not null), so just ensure that the basic fields are set
-                        // and then add it to the list.
-                        if (!metadataInDatabase) {
-                            // Save it back into the database
+                    // If we've got to this point, we know we have a valid game (format is
+                    // recognised and not null), so just ensure that the basic fields are set
+                    // and then add it to the list.
+                    if (!metadataInDatabase) {
+                        synchronized (dbHelper) {
+                            SQLiteDatabase db = dbHelper.getWritableDatabase();
                             put(ifr, db);
-                            FabLogger.debug("  => Appears to be a valid game - saved metadata back to database!");
-                            if (fr != null) {
-                                Toast.makeText(fr.getContext(), "Saved metadata (babel says game format is '" + ifr.format + "')", Toast.LENGTH_SHORT).show();
-                            }
                         }
-                    } finally {
-                        db.close();
+                        FabLogger.debug("  => Appears to be a valid game - saved metadata back to database!");
+                        if (fr != null && fr.getContext() != null) {
+                            Toast.makeText(fr.getContext(), "Saved metadata (babel says game format is '" + ifr.format + "')", Toast.LENGTH_SHORT).show();
+                        }
                     }
                 } finally {
                     IFictionRecord.stopOps();
@@ -302,44 +303,45 @@ public class IFictionDbHelper extends SQLiteOpenHelper implements AsyncProgressF
     }
 
     private static boolean get(@NonNull IFictionRecord ifr, @NonNull SQLiteDatabase db) {
+        if (ifr.ifids == null || ifr.ifids.length == 0 || ifr.ifids[0] == null) {
+            return false;
+        }
         Cursor cursor = db.query(
                 IFictionEntry.TABLE_NAME,
                 PROJ_ALL,
-                IFictionEntry.COLUMN_NAME_ENTRY_ID + " = \"" + ifr.ifids[0] + "\"",
-                null,
+                IFictionEntry.COLUMN_NAME_ENTRY_ID + " = ?",
+                new String[]{ifr.ifids[0]},
                 null,
                 null,
                 null
         );
+        try {
+            if (!cursor.moveToFirst()) {
+                return false;
+            }
 
-        if (!cursor.moveToFirst()) {
-            // cursor is empty
+            // Copy the data across
+            ifr.file_path = cursor.getString(gamepath_col);
+            ifr.ifids = new String[]{cursor.getString(ifid_col)};
+            ifr.format = cursor.getString(format_col);
+            ifr.bafn = safeParseInt(cursor.getString(bafn_col));
+            ifr.title = cursor.getString(title_col);
+            ifr.author = cursor.getString(author_col);
+            ifr.description = cursor.getString(descr_col);
+            ifr.headline = cursor.getString(headline_col);
+            ifr.firstpublished = cursor.getString(firstpub_col);
+            ifr.genre = cursor.getString(genre_col);
+            ifr.forgiveness = cursor.getString(forgiveness_col);
+            ifr.group = cursor.getString(group_col);
+            ifr.language = cursor.getString(lang_col);
+            ifr.series = cursor.getString(series_col);
+            ifr.seriesnumber = safeParseInt(cursor.getString(seriesnum_col));
+            ifr.starrating = safeParseFloat(cursor.getString(starrating_col));
+            ifr.ratingcounttot = safeParseInt(cursor.getString(ratingcounttot_col));
+            return true;
+        } finally {
             cursor.close();
-            return false;
         }
-
-        // Copy the data across
-        ifr.file_path = cursor.getString(gamepath_col);
-        ifr.ifids = new String[1];
-        ifr.ifids[0] = cursor.getString(ifid_col);
-        ifr.format = cursor.getString(format_col);
-        ifr.bafn = Integer.valueOf(cursor.getString(bafn_col));
-        ifr.title = cursor.getString(title_col);
-        ifr.author = cursor.getString(author_col);
-        ifr.description = cursor.getString(descr_col);
-        ifr.headline = cursor.getString(headline_col);
-        ifr.firstpublished = cursor.getString(firstpub_col);
-        ifr.genre = cursor.getString(genre_col);
-        ifr.forgiveness = cursor.getString(forgiveness_col);
-        ifr.group = cursor.getString(group_col);
-        ifr.language = cursor.getString(lang_col);
-        ifr.series = cursor.getString(series_col);
-        ifr.seriesnumber = Integer.valueOf(cursor.getString(seriesnum_col));
-        ifr.starrating = Float.valueOf(cursor.getString(starrating_col));
-        ifr.ratingcounttot = Integer.valueOf(cursor.getString(ratingcounttot_col));
-
-        cursor.close();
-        return true;
     }
 
     @NonNull
@@ -428,19 +430,28 @@ public class IFictionDbHelper extends SQLiteOpenHelper implements AsyncProgressF
     }
 
     static boolean put(@NonNull IFictionRecord ifr, @NonNull SQLiteDatabase db) {
+        if (ifr.ifids == null || ifr.ifids.length == 0 || ifr.ifids[0] == null) {
+            return false;
+        }
+        String selection = IFictionEntry.COLUMN_NAME_ENTRY_ID + " = ?";
+        String[] selectionArgs = {ifr.ifids[0]};
+        boolean exists;
         Cursor cursor = db.query(
                 IFictionEntry.TABLE_NAME,
                 PROJ_ID,
-                IFictionEntry.COLUMN_NAME_ENTRY_ID + " = \"" + ifr.ifids[0] + "\"",
-                null,
+                selection,
+                selectionArgs,
                 null,
                 null,
                 null
         );
-
-        if (!cursor.moveToFirst()) {
-            // cursor is empty - insert into database rather than update
+        try {
+            exists = cursor.moveToFirst();
+        } finally {
             cursor.close();
+        }
+
+        if (!exists) {
             long newRowID = db.insert(
                     IFictionEntry.TABLE_NAME,
                     IFictionEntry.COLUMN_NAME_NULLABLE,
@@ -448,10 +459,6 @@ public class IFictionDbHelper extends SQLiteOpenHelper implements AsyncProgressF
             return (newRowID != -1);
         }
 
-        // it's already there - overwrite the existing record
-        cursor.close();
-        String selection = IFictionEntry.COLUMN_NAME_ENTRY_ID + " = ?";
-        String[] selectionArgs = {ifr.ifids[0]};
         int count = db.update(
                 IFictionEntry.TABLE_NAME,
                 getContentForDB(ifr),
@@ -484,42 +491,48 @@ public class IFictionDbHelper extends SQLiteOpenHelper implements AsyncProgressF
         return values;
     }
 
-    public boolean deleteGameMetaData(@NonNull String ifid) {
+    public synchronized boolean deleteGameMetaData(@NonNull String ifid) {
         // returns TRUE if game metadata successfully deleted, false otherwise
         SQLiteDatabase db = getWritableDatabase();
-        int nRows = db.delete(IFictionEntry.TABLE_NAME, IFictionEntry.COLUMN_NAME_ENTRY_ID + " = '" + ifid + "'", null);
-        db.close();
+        int nRows = db.delete(
+                IFictionEntry.TABLE_NAME,
+                IFictionEntry.COLUMN_NAME_ENTRY_ID + " = ?",
+                new String[]{ifid});
         return (nRows > 0);
     }
 
     public void refresh(@NonNull Context c, @NonNull File gameDir) {
-        SQLiteDatabase db = getWritableDatabase();
+        synchronized (this) {
+            SQLiteDatabase db = getWritableDatabase();
 
-        // 1) Go through each item in the database and check that its filename still corresponds
-        // to a real file on the system. If not delete the database item.
-        String path, ifid;
-        int nRows;
-        Cursor cursor = db.query(
-                IFictionEntry.TABLE_NAME,
-                PROJ_ID_PATH,
-                null, null, null, null, null
-        );
+            // 1) Go through each item in the database and check that its filename still corresponds
+            // to a real file on the system. If not delete the database item.
+            String path, ifid;
+            int nRows;
+            Cursor cursor = db.query(
+                    IFictionEntry.TABLE_NAME,
+                    PROJ_ID_PATH,
+                    null, null, null, null, null
+            );
 
-        try {
-            while (cursor.moveToNext()) {
-                ifid = cursor.getString(ifid_col);
-                path = cursor.getString(gamepath_col);
-                File f = new File(path);
-                if (!f.exists()) {
-                    FabLogger.error("removing " + path + " from database");
-                    nRows = db.delete(IFictionEntry.TABLE_NAME, IFictionEntry.COLUMN_NAME_ENTRY_ID + " = '" + ifid + "'", null);
-                    FabLogger.error(nRows + " deleted.");
+            try {
+                while (cursor.moveToNext()) {
+                    ifid = cursor.getString(ifid_col);
+                    path = cursor.getString(gamepath_col);
+                    File f = new File(path);
+                    if (!f.exists()) {
+                        FabLogger.error("removing " + path + " from database");
+                        nRows = db.delete(
+                                IFictionEntry.TABLE_NAME,
+                                IFictionEntry.COLUMN_NAME_ENTRY_ID + " = ?",
+                                new String[]{ifid});
+                        FabLogger.error(nRows + " deleted.");
+                    }
                 }
+            } finally {
+                cursor.close();
             }
-        } finally {
-            cursor.close();
         }
-        db.close();
 
         // 2) Go through valid game files in the game directory and its sub-folders, and
         // ensure for each that metadata is stored in the database

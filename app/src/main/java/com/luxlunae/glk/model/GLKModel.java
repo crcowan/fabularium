@@ -35,6 +35,7 @@ import androidx.annotation.ColorInt;
 import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.graphics.ColorUtils;
 import android.util.DisplayMetrics;
 import android.widget.Toast;
 
@@ -234,6 +235,10 @@ public class GLKModel extends AndroidViewModel {
 
     private WeakReference<GLKScreen> mScreen;
     private WeakReference<FragmentManager> mFragMgr;
+    @Nullable
+    private WeakReference<com.luxlunae.glk.GLKActivity> mActivityRef;
+    @Nullable
+    public Thread mControllerThread;
     @NonNull
     public final GlkSessionRepository mSessionRepository = new GlkSessionRepository();
 
@@ -241,6 +246,15 @@ public class GLKModel extends AndroidViewModel {
         super(application);
         mResourceMgr = new GLKResourceManager(this);
         mStreamMgr = new GLKStreamManager();
+    }
+
+    public void bindActivity(@Nullable com.luxlunae.glk.GLKActivity activity) {
+        mActivityRef = (activity != null) ? new WeakReference<>(activity) : null;
+    }
+
+    @Nullable
+    public com.luxlunae.glk.GLKActivity getBoundActivity() {
+        return (mActivityRef != null) ? mActivityRef.get() : null;
     }
 
     @NonNull
@@ -693,7 +707,7 @@ public class GLKModel extends AndroidViewModel {
             try {
                 mVScrollbarColors[0] = Color.parseColor(startCol);
                 mVScrollbarColors[1] = Color.parseColor(endCol);
-                mHScrollbarColorsOverride = true;
+                mVScrollbarColorsOverride = true;
             } catch (IllegalArgumentException e) {
                 // do nothing
                 GLKLogger.warn("Could not set vertical scroll bar colors as didn't recognise the color string.");
@@ -735,6 +749,10 @@ public class GLKModel extends AndroidViewModel {
         }
         mBorderWidthPX = GLKUtils.dpToPx(mBorderWidthPX, dm);
         mBorderHeightPX = GLKUtils.dpToPx(mBorderHeightPX, dm);
+        final int prefBorderStyle = mBorderStyle;
+        final int prefBorderWidthPx = mBorderWidthPX;
+        final int prefBorderHeightPx = mBorderHeightPX;
+        final int prefBorderColor = mBorderColor;
 
         // Set the default font size (in scale-independent pixels, SP)
         mDefaultFontSizeTextBuf = verifyInt(sharedPref.getString(PreferencesActivity.KEY_PREF_DEFAULT_FONT_SIZE_TEXT_BUF, "15"),
@@ -786,11 +804,13 @@ public class GLKModel extends AndroidViewModel {
                 10, "window top margin", 0, 100000), dm);
         mDefaultWindowMarginsPX.bottom = GLKUtils.dpToPx(verifyInt(sharedPref.getString(PreferencesActivity.KEY_PREF_DEFAULT_BMARGIN_WIN, "10"),
                 10, "window bottom margin", 0, 100000), dm);
+        final String prefWinBgRaw = sharedPref.getString(PreferencesActivity.KEY_PREF_WIN_BGCOLOR, "white");
         try {
-            mBackgroundColor = Color.parseColor(sharedPref.getString(PreferencesActivity.KEY_PREF_WIN_BGCOLOR, "white"));
+            mBackgroundColor = Color.parseColor(prefWinBgRaw);
         } catch (IllegalArgumentException e) {
             mBackgroundColor = Color.WHITE;
         }
+        final int prefWinBgColor = mBackgroundColor;
         mHyperlinkColor = Color.RED;
 
         mSyncScreenBG = sharedPref.getBoolean(PreferencesActivity.KEY_PREF_SYNC_SCREEN_BACKGROUND, true);
@@ -858,6 +878,11 @@ public class GLKModel extends AndroidViewModel {
             GLKLogger.warn("Cannot access app directory. Check you have enabled read/write permissions. If you have overridden the default paths, also check Fabularium has read/write access to your specified paths.");
         }
 
+        // Global fab.ini provides baseline defaults; UI Settings presets then override those defaults,
+        // while any per-game .ini in mGameDataPath can still customize that game individually.
+        applyUiThemeAndBorderPreferences(prefWinBgRaw, prefWinBgColor,
+                prefBorderStyle, prefBorderWidthPx, prefBorderHeightPx, prefBorderColor, dm);
+
         if (mGameDataPath != null) {
             // Now see if we can find an ini file for this game.
             // We process the first ini we find in the game's data directory
@@ -875,6 +900,8 @@ public class GLKModel extends AndroidViewModel {
                         new File(mGameDataPath, iniFiles[0]), dm, res.getAssets());
             }
         }
+
+        ensureReadableDefaultContrast();
 
         if (mKeyboardName != null) {
             if (mKeyboardName.equals("off")) {
@@ -977,9 +1004,140 @@ public class GLKModel extends AndroidViewModel {
         }
     }
 
+    private void applyUiThemeAndBorderPreferences(
+            @Nullable String prefWinBgRaw,
+            @ColorInt int prefWinBgColor,
+            int prefBorderStyle,
+            int prefBorderWidthPx,
+            int prefBorderHeightPx,
+            @ColorInt int prefBorderColor,
+            @NonNull DisplayMetrics dm) {
+        if (prefWinBgRaw != null && !prefWinBgRaw.trim().equalsIgnoreCase("white")) {
+            applyUiReaderPalette(prefWinBgColor);
+        }
+
+        mBorderStyle = prefBorderStyle;
+        if (prefBorderStyle != 1) {
+            if (mBorderWidthPX <= 0) {
+                mBorderWidthPX = Math.max(prefBorderWidthPx, GLKUtils.dpToPx(1, dm));
+            }
+            if (mBorderHeightPX <= 0) {
+                mBorderHeightPX = Math.max(prefBorderHeightPx, GLKUtils.dpToPx(1, dm));
+            }
+            if (mBorderColor == 0) {
+                mBorderColor = prefBorderColor;
+            }
+        }
+        int bgOpaque = ColorUtils.setAlphaComponent(mBackgroundColor, 255);
+        int borderOpaque = ColorUtils.setAlphaComponent(mBorderColor, 255);
+        if (ColorUtils.calculateLuminance(bgOpaque) < 0.25 &&
+                ColorUtils.calculateContrast(borderOpaque, bgOpaque) < 2.2) {
+            mBorderColor = Color.parseColor("#5A5E6B");
+        }
+    }
+
+    /**
+     * Applies a cohesive foreground/input/alert/grid/TADS palette matching the user's selected
+     * reader background color so Paper Light, Warm Sepia, Slate Dark, AMOLED Black, and custom
+     * themes all maintain clean contrast and visual separation.
+     */
+    public void applyUiReaderPalette(@ColorInt int bgColor) {
+        int bgOpaque = ColorUtils.setAlphaComponent(bgColor, 255);
+        boolean isDark = ColorUtils.calculateLuminance(bgOpaque) < 0.25;
+        boolean isWarmSepia = (bgOpaque == Color.parseColor("#FAF3E0"));
+
+        final int fg;
+        final int inputFg;
+        final int alertFg;
+        final int gridBg;
+        final int gridFg;
+        final int linkFg;
+
+        if (isDark) {
+            fg = (bgOpaque == Color.BLACK) ? Color.parseColor("#E6E4DF") : Color.parseColor("#E8E6E1");
+            inputFg = Color.parseColor("#8AB4F8");
+            alertFg = Color.parseColor("#F28B82");
+            gridBg = (bgOpaque == Color.BLACK) ? Color.parseColor("#141518") : Color.parseColor("#2A2C34");
+            gridFg = Color.parseColor("#F2F0EC");
+            linkFg = inputFg;
+        } else if (isWarmSepia) {
+            fg = Color.parseColor("#2B2118");
+            inputFg = Color.parseColor("#005B8A");
+            alertFg = Color.parseColor("#9C2B00");
+            gridBg = Color.parseColor("#F2E6CA");
+            gridFg = fg;
+            linkFg = inputFg;
+        } else {
+            fg = Color.parseColor("#1E1E1E");
+            inputFg = Color.parseColor("#0277BD");
+            alertFg = Color.parseColor("#B00020");
+            gridBg = (bgOpaque == Color.WHITE) ? Color.WHITE : ColorUtils.blendARGB(bgOpaque, Color.BLACK, 0.06f);
+            gridFg = fg;
+            linkFg = inputFg;
+        }
+
+        mBackgroundColor = bgOpaque;
+        mHyperlinkColor = linkFg;
+
+        for (int i = 0; i < GLKConstants.style_NUMSTYLES; i++) {
+            GLKStyleSpan bufSty = mDefaultStylesTextBuf[i];
+            if (bufSty != null) {
+                int styFg = (i == GLKConstants.style_Input) ? inputFg
+                        : (i == GLKConstants.style_Alert ? alertFg : fg);
+                bufSty.setColor(styFg, Color.TRANSPARENT);
+            }
+            GLKStyleSpan gridSty = mDefaultStylesTextGrid[i];
+            if (gridSty != null) {
+                int styFg = (i == GLKConstants.style_Input) ? inputFg
+                        : (i == GLKConstants.style_Alert ? alertFg : gridFg);
+                gridSty.setColor(styFg, gridBg);
+            }
+        }
+
+        mTadsColors[TADS_COLOR_BGCOLOR] = bgOpaque;
+        mTadsColors[TADS_COLOR_TEXT] = fg;
+        mTadsColors[TADS_COLOR_INPUT] = inputFg;
+        mTadsColors[TADS_COLOR_STATUSBG] = gridBg;
+        mTadsColors[TADS_COLOR_STATUSTEXT] = gridFg;
+        mTadsColors[TADS_COLOR_LINK] = linkFg;
+        mTadsColors[TADS_COLOR_ALINK] = alertFg;
+        mTadsColors[TADS_COLOR_HLINK] = linkFg;
+        if (mTADSStatusStyle != null) {
+            setTextColor(mTADSStatusStyle, gridFg, gridBg);
+        }
+    }
+
+    /**
+     * Guards default styles against broken low-contrast foreground/background pairings caused by
+     * mismatched config overrides (e.g. dark window background with black default ink).
+     */
+    public void ensureReadableDefaultContrast() {
+        int defaultBgOpaque = ColorUtils.setAlphaComponent(mBackgroundColor, 255);
+        ensureStyleArrayContrast(mDefaultStylesTextBuf, defaultBgOpaque);
+        ensureStyleArrayContrast(mDefaultStylesTextGrid, defaultBgOpaque);
+    }
+
+    private static void ensureStyleArrayContrast(@NonNull GLKStyleSpan[] styles, @ColorInt int fallbackBgOpaque) {
+        for (GLKStyleSpan sty : styles) {
+            if (sty == null || sty.mTextColor == Color.TRANSPARENT) {
+                continue;
+            }
+            int effectiveBg = (sty.mBackColor != Color.TRANSPARENT)
+                    ? ColorUtils.setAlphaComponent(sty.mBackColor, 255)
+                    : fallbackBgOpaque;
+            int fgOpaque = ColorUtils.setAlphaComponent(sty.mTextColor, 255);
+            if (ColorUtils.calculateContrast(fgOpaque, effectiveBg) < 2.2) {
+                int safeInk = (ColorUtils.calculateLuminance(effectiveBg) < 0.25)
+                        ? Color.parseColor("#E8E6E1")
+                        : Color.parseColor("#1E1E1E");
+                sty.setColor(safeInk, sty.mBackColor);
+            }
+        }
+    }
+
     @NonNull
     public Point getScreenSize() {
-        return new Point(mScreenSize);
+        return (mScreenSize != null) ? new Point(mScreenSize) : new Point(0, 0);
     }
 
     public void setScreenSize(@NonNull Point newSize) {

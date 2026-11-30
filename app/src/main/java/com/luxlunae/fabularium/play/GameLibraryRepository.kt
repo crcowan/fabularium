@@ -108,7 +108,6 @@ class GameLibraryRepository(context: Context) {
 
     private val appContext = context.applicationContext
     private val dbHelper = IFictionDbHelper(appContext)
-    private val dbWriteLock = Any()
     private val coverFetchMutex = Mutex()
     private val _state = MutableStateFlow(GameLibraryUiState(isLoading = true))
     val state: StateFlow<GameLibraryUiState> = _state.asStateFlow()
@@ -235,11 +234,9 @@ class GameLibraryRepository(context: Context) {
                 this.author = author
                 this.format = format
             }
-            val db = dbHelper.writableDatabase
-            try {
+            synchronized(dbHelper) {
+                val db = dbHelper.writableDatabase
                 IFictionDbHelper.putRecord(record, db)
-            } finally {
-                db.close()
             }
             FabulariumStorageManager.resolveGameDataDir(appContext, record.ifids[0])
         }
@@ -435,13 +432,9 @@ class GameLibraryRepository(context: Context) {
 
     private fun fetchAndStoreIfdbMetadata(ifid: String, serverUrl: String): IfdbFetchOutcome {
         return try {
-            val record = synchronized(dbWriteLock) {
+            val record = synchronized(dbHelper) {
                 val db = dbHelper.readableDatabase
-                try {
-                    IFictionDbHelper.getByIfid(ifid, db)
-                } finally {
-                    db.close()
-                }
+                IFictionDbHelper.getByIfid(ifid, db)
             } ?: return IfdbFetchOutcome(errorMessage = "Could not find story $ifid in database")
 
             val savedFormat = record.format
@@ -473,13 +466,9 @@ class GameLibraryRepository(context: Context) {
             }
 
             if (parsed || savedCover) {
-                synchronized(dbWriteLock) {
+                synchronized(dbHelper) {
                     val db = dbHelper.writableDatabase
-                    try {
-                        IFictionDbHelper.putRecord(record, db)
-                    } finally {
-                        db.close()
-                    }
+                    IFictionDbHelper.putRecord(record, db)
                 }
             }
 
@@ -621,13 +610,9 @@ class GameLibraryRepository(context: Context) {
     }
 
     private suspend fun readLibraryItemsFromDisk(): List<GameLibraryItem> = withContext(Dispatchers.IO) {
-        val records = synchronized(dbWriteLock) {
+        val records = synchronized(dbHelper) {
             val db = dbHelper.readableDatabase
-            try {
-                IFictionDbHelper.loadAll(db)
-            } finally {
-                db.close()
-            }
+            IFictionDbHelper.loadAll(db)
         }
         val gameDataRoot = try {
             FabulariumStorageManager.resolveDir(appContext, GLKConstants.SUBDIR.GAMEDATA)

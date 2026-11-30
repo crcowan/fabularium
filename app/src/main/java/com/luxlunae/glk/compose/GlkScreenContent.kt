@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.Image
+import androidx.core.graphics.ColorUtils
 import com.luxlunae.fabularium.prefs.CommandTranscriptInputHelper
 import com.luxlunae.glk.GLKConstants
 import com.luxlunae.glk.model.GLKModel
@@ -255,7 +256,7 @@ private fun GlkPairPane(
     val density = LocalDensity.current
     val isProportional = (pair.splitType and GLKConstants.winmethod_DivisionMask) == GLKConstants.winmethod_Proportional
     val constrainedIsFirst = pair.constrainedChildPos == 0
-    val borderColor = if (pair.borderColor != 0) Color(pair.borderColor) else Color.DarkGray
+    val borderColor = if (pair.borderColor != 0) Color(pair.borderColor) else Color(0xFF7A7D85)
 
     val renderChild: @Composable (GlkWindowNode, Modifier) -> Unit = { child, childModifier ->
         GlkWindowTree(
@@ -625,22 +626,23 @@ private fun GlkTextGridPane(
         }
 
         Column(modifier = Modifier.fillMaxWidth()) {
+            val defaultGridBgArgb = if (node.backgroundColor != 0) node.backgroundColor else AndroidColor.WHITE
             node.lines.forEach { line ->
-                val rowBgColor = remember(line, node.backgroundColor, bgColor) {
+                val rowBgColor = remember(line, defaultGridBgArgb, bgColor) {
                     val first = line.runs.firstOrNull()
                     if (first != null && line.runs.all { it.isReverse == first.isReverse && it.backgroundColor == first.backgroundColor && it.textColor == first.textColor }) {
-                        val rawFg = if (first.textColor != 0) first.textColor else AndroidColor.BLACK
-                        val rawBg = if (first.backgroundColor != 0) first.backgroundColor else node.backgroundColor
+                        val rawBg = if (first.backgroundColor != 0) first.backgroundColor else defaultGridBgArgb
+                        val rawFg = if (first.textColor != 0) first.textColor else contrastSafeFallbackInk(rawBg, AndroidColor.BLACK)
                         Color(if (first.isReverse) rawFg else rawBg)
                     } else {
                         bgColor
                     }
                 }
-                val annotatedLine = remember(line, node.backgroundColor, linkColor) {
+                val annotatedLine = remember(line, defaultGridBgArgb, linkColor) {
                     buildAnnotatedString {
                         for (run in line.runs) {
-                            val rawFg = if (run.textColor != 0) run.textColor else AndroidColor.BLACK
-                            val rawBg = if (run.backgroundColor != 0) run.backgroundColor else node.backgroundColor
+                            val rawBg = if (run.backgroundColor != 0) run.backgroundColor else defaultGridBgArgb
+                            val rawFg = if (run.textColor != 0) run.textColor else contrastSafeFallbackInk(rawBg, AndroidColor.BLACK)
                             val fg = if (run.isReverse) rawBg else rawFg
                             val bg = if (run.isReverse) rawFg else rawBg
                             val hasLink = run.hyperlinkValue != null
@@ -884,10 +886,15 @@ private fun buildTranscriptBlocks(
                     continue
                 }
 
-                val rawFg = if (run.textColor != 0) run.textColor else GLKConstants.GLK_DEFAULT_TEXT_COLOUR
+                val effectiveBgArgb = if (run.backgroundColor != 0) run.backgroundColor else fallbackBgArgb
+                val rawFg = if (run.textColor != 0) {
+                    run.textColor
+                } else {
+                    contrastSafeFallbackInk(effectiveBgArgb)
+                }
                 val rawBg = when {
                     run.backgroundColor != 0 -> run.backgroundColor
-                    run.isReverse -> fallbackBgArgb
+                    run.isReverse -> if (fallbackBgArgb != 0) fallbackBgArgb else AndroidColor.WHITE
                     else -> 0
                 }
                 val fgColor = if (run.isReverse && rawBg != 0) Color(rawBg) else Color(rawFg)
@@ -962,4 +969,14 @@ private fun buildTranscriptBlocks(
             hasHorizontalRule = hasHr
         )
     }
+}
+
+private fun contrastSafeFallbackInk(
+    bgArgb: Int,
+    lightInkDefault: Int = GLKConstants.GLK_DEFAULT_TEXT_COLOUR
+): Int {
+    if (bgArgb != 0 && ColorUtils.calculateLuminance(bgArgb) < 0.25) {
+        return 0xFFE8E6E1.toInt()
+    }
+    return lightInkDefault
 }

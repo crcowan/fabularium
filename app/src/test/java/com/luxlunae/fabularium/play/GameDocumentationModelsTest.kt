@@ -114,4 +114,33 @@ class GameDocumentationModelsTest {
             HtmlEntityDecoder.decode("The Hitchhiker&#039;s Guide to the Galaxy &mdash; &quot;42&quot; &amp; &#x27;Don&rsquo;t Panic&#39;")
         )
     }
+
+    @Test
+    fun ifdbXmlParsers_rejectDoctypeXxePayloads() {
+        val secretFile = tempFolder.newFile("secret.txt").apply { writeText("TOP_SECRET_VALUE") }
+        val xxeXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE foo [
+              <!ENTITY xxe SYSTEM "${secretFile.toURI()}">
+            ]>
+            <ifindex version="1.0">
+              <story>
+                <bibliographic><title>&xxe;</title></bibliographic>
+                <ifdb><tuid>&xxe;</tuid></ifdb>
+              </story>
+            </ifindex>
+        """.trimIndent()
+
+        val extras = IfdbXmlExtrasParser.parse(xxeXml)
+        assertFalse(extras.tuid.contains("TOP_SECRET_VALUE"))
+
+        var parserRejectedDoctype = false
+        try {
+            SecureXmlParserFactory.newSecureDocumentBuilder()
+                .parse(org.xml.sax.InputSource(java.io.StringReader(xxeXml)))
+        } catch (_: Exception) {
+            parserRejectedDoctype = true
+        }
+        assertTrue(parserRejectedDoctype)
+    }
 }

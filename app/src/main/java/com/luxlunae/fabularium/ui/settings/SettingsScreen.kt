@@ -1,7 +1,13 @@
 package com.luxlunae.fabularium.ui.settings
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -470,6 +476,45 @@ fun SettingsScreen(
     }
 
     htmlModal?.let { (title, assetUrl) ->
+        val surfaceHex = String.format(Locale.US, "#%06X", MaterialTheme.colorScheme.surface.toArgb() and 0xFFFFFF)
+        val onSurfaceHex = String.format(Locale.US, "#%06X", MaterialTheme.colorScheme.onSurface.toArgb() and 0xFFFFFF)
+        val primaryHex = String.format(Locale.US, "#%06X", MaterialTheme.colorScheme.primary.toArgb() and 0xFFFFFF)
+        val isDarkScheme = android.graphics.Color.luminance(MaterialTheme.colorScheme.surface.toArgb()) < 0.3f
+        val themedHtml = remember(assetUrl, surfaceHex, onSurfaceHex, primaryHex, isDarkScheme) {
+            if (!assetUrl.startsWith("file:///android_asset/")) {
+                "<html><body><p>Unsupported document URI.</p></body></html>"
+            } else {
+                val assetPath = assetUrl.removePrefix("file:///android_asset/")
+                val raw = runCatching {
+                    context.assets.open(assetPath).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                }.getOrElse { "<html><body><p>Unable to load document.</p></body></html>" }
+                val injectCss = """
+                    <style>
+                    :root { color-scheme: ${if (isDarkScheme) "dark" else "light"}; }
+                    html, body { background-color: $surfaceHex !important; color: $onSurfaceHex !important; font-family: sans-serif; line-height: 1.5; margin: 12px; }
+                    h1, h2, h3, h4, th, td, p, li, dt, dd { color: $onSurfaceHex !important; }
+                    a { color: $primaryHex !important; }
+                    pre, code { background-color: ${if (isDarkScheme) "#262830" else "#EFECE4"} !important; color: $onSurfaceHex !important; padding: 2px 4px; border-radius: 4px; }
+                    </style>
+                """.trimIndent()
+                val headCloseIdx = raw.indexOf("</head>", ignoreCase = true)
+                if (headCloseIdx >= 0) {
+                    raw.substring(0, headCloseIdx) + injectCss + raw.substring(headCloseIdx)
+                } else {
+                    injectCss + raw
+                }
+            }
+        }
+        var webViewRef by remember { mutableStateOf<WebView?>(null) }
+        DisposableEffect(assetUrl) {
+            onDispose {
+                webViewRef?.apply {
+                    stopLoading()
+                    destroy()
+                }
+                webViewRef = null
+            }
+        }
         AlertDialog(
             onDismissRequest = { htmlModal = null },
             title = { Text(title) },
@@ -477,8 +522,36 @@ fun SettingsScreen(
                 AndroidView(
                     factory = { ctx ->
                         WebView(ctx).apply {
-                            webViewClient = WebViewClient()
-                            loadUrl(assetUrl)
+                            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            settings.javaScriptEnabled = false
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean {
+                                    val url = request?.url ?: return true
+                                    val scheme = url.scheme?.lowercase(Locale.ROOT)
+                                    if (scheme == "http" || scheme == "https") {
+                                        try {
+                                            ctx.startActivity(Intent(Intent.ACTION_VIEW, url))
+                                        } catch (_: ActivityNotFoundException) {
+                                            // Ignore when no browser app is installed.
+                                        }
+                                    }
+                                    return true
+                                }
+                            }
+                            loadDataWithBaseURL("file:///android_asset/", themedHtml, "text/html", "utf-8", null)
+                            tag = themedHtml
+                            webViewRef = this
+                        }
+                    },
+                    update = { view ->
+                        if (view.tag != themedHtml) {
+                            view.loadDataWithBaseURL("file:///android_asset/", themedHtml, "text/html", "utf-8", null)
+                            view.tag = themedHtml
                         }
                     },
                     modifier = Modifier

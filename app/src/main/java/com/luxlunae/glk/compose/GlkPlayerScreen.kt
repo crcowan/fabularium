@@ -1574,7 +1574,8 @@ fun GlkPlayerScreen(
                         onSurfaceTap = {
                             val active = uiState.activeInput
                             if (active is GlkInputRequest.Char) {
-                                // Tapping the story canvas cleanly advances "press any key" prompts if desired
+                                onStopTts()
+                                sessionRepository.submitCharInput(' '.code, active.windowId)
                             }
                         },
                         modifier = Modifier
@@ -1875,21 +1876,52 @@ fun GlkPlayerScreen(
         )
     }
 
-    if (showExitConfirm) {
+    if (showExitConfirm && !showSaveAsDialog) {
         AlertDialog(
             onDismissRequest = { showExitConfirm = false },
-            title = { Text("Exit story?") },
-            text = { Text("Force quitting ends the interpreter session cleanly. To save progress first, run 'save' or 'quit' in-game.") },
+            title = {
+                Text(if (hasUnsavedOriginalEdits) "Save map edits before exiting?" else "Exit story?")
+            },
+            text = {
+                Text(
+                    if (hasUnsavedOriginalEdits) {
+                        "You edited a read-only map and haven't saved a copy yet. Save As before exiting, or discard those map edits?"
+                    } else {
+                        "Force quitting ends the interpreter session cleanly. To save progress first, run 'save' or 'quit' in-game."
+                    }
+                )
+            },
             dismissButton = {
-                TextButton(onClick = { showExitConfirm = false }) { Text("Keep playing") }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { showExitConfirm = false }) { Text("Keep playing") }
+                    if (hasUnsavedOriginalEdits) {
+                        TextButton(
+                            onClick = {
+                                showExitConfirm = false
+                                discardUnsavedMapEdits()
+                                confirmExitAndResetMap()
+                            }
+                        ) { Text("Discard & Exit") }
+                    }
+                }
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        showExitConfirm = false
-                        confirmExitAndResetMap()
-                    }
-                ) { Text("Exit") }
+                if (hasUnsavedOriginalEdits) {
+                    TextButton(
+                        onClick = {
+                            showExitConfirm = false
+                            pendingMapSwitchAfterSavePrompt = null
+                            showSaveAsDialog = true
+                        }
+                    ) { Text("Save As…") }
+                } else {
+                    TextButton(
+                        onClick = {
+                            showExitConfirm = false
+                            confirmExitAndResetMap()
+                        }
+                    ) { Text("Exit") }
+                }
             }
         )
     }

@@ -52,7 +52,6 @@ import java.util.Date;
 import java.util.Locale;
 
 import javax.xml.parsers.DocumentBuilder;
-import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
 
 /**
@@ -753,23 +752,14 @@ public class IFictionRecord {
     private static Document processXML(@Nullable final String xml) {
         if (xml == null) return null;
 
-        Document doc;
-        DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
-        dbf.setCoalescing(true);
-
         try {
-            DocumentBuilder db = dbf.newDocumentBuilder();
+            DocumentBuilder db = SecureXmlParserFactory.newSecureDocumentBuilder();
             InputSource is = new InputSource();
             is.setCharacterStream(new StringReader(xml));
-            doc = db.parse(is);
-        } catch (ParserConfigurationException e) {
-            return null;
-        } catch (SAXException e) {
-            return null;
-        } catch (IOException e) {
+            return db.parse(is);
+        } catch (ParserConfigurationException | SAXException | IOException e) {
             return null;
         }
-        return doc;
     }
 
     public static void saveCoverToDisk(@NonNull Context c, @NonNull byte[] b,

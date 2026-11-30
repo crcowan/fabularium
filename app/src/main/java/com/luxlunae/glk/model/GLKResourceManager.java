@@ -69,54 +69,58 @@ public class GLKResourceManager {
 
     public boolean getSound(@NonNull String sndId, @NonNull GLKSoundStream s) {
         int[] chunkInfo = new int[2];
-        byte[] data;
+        byte[] data = null;
 
         s.reset();      // ensure the sound stream is in a valid state for setting a data source
-        switch (mModel.mTerpID) {
-            case BOCFEL:
-            case GIT:
-            case GLULXE:
-                // Try to load the sound from a blorb file
-                data = getBlorbResource(GLKConstants.bb_method_Memory, chunkInfo, GLKConstants.bb_ID_Snd, Integer.valueOf(sndId));
-                break;
-            case TADS:
-                // Try to load the sound from a TADS 2 or 3 resource file
-                data = getTADSResource(sndId);
-                break;
-            case HUGO:
-            case SCARE:
-                // Try to load the sound from SND[sndID].glkdata
-                try {
-                    FileInputStream is = new FileInputStream(GLKFileRef.getGLKPath(mModel, "SND" + sndId, GLKConstants.fileusage_Data));
-                    s.setDataSource(is.getFD());
-                    s.prepare();
-                } catch (FileNotFoundException e) {
-                    GLKLogger.error("GLKResourceManager: getSound: could not load HUGO/SCARE sound as file " +
-                            GLKFileRef.getGLKPath(mModel, "SND" + sndId, GLKConstants.fileusage_Data) + " does not exist");
-                    return false;
-                } catch (IOException e) {
-                    GLKLogger.error("GLKResourceManager: getSound: could not read HUGO/SCARE sound file: " + e.getMessage());
-                    return false;
-                }
-                return true;
-            case BEBEK:
-                // Try to load the sound from a blorb file (using Java interface)
-                data = MBebek.getSound(sndId);
-                if (data == null) {
-                    GLKLogger.error("GLKResourceManager: getSound: could not load Java blorb sound resource: " + sndId);
-                    return false;
-                }
-                break;
-            default:
-                return false;
-        }
-
-        if (data == null) {
-            GLKLogger.error("GLKResourceManager: getSound: could not load sound resource: " + sndId);
-            return false;
-        }
-
         try {
+            switch (mModel.mTerpID) {
+                case BOCFEL:
+                case GIT:
+                case GLULXE: {
+                    int numId;
+                    try {
+                        numId = Integer.parseInt(sndId);
+                    } catch (NumberFormatException e) {
+                        GLKLogger.error("GLKResourceManager: getSound: invalid blorb sound ID: " + sndId);
+                        return false;
+                    }
+                    data = getBlorbResource(GLKConstants.bb_method_Memory, chunkInfo, GLKConstants.bb_ID_Snd, numId);
+                    break;
+                }
+                case TADS:
+                    data = getTADSResource(sndId);
+                    break;
+                case HUGO:
+                case SCARE:
+                    try (FileInputStream is = new FileInputStream(GLKFileRef.getGLKPath(mModel, "SND" + sndId, GLKConstants.fileusage_Data))) {
+                        s.setDataSource(is.getFD());
+                        s.setHasDataSource(true);
+                        s.prepare();
+                    } catch (FileNotFoundException e) {
+                        GLKLogger.error("GLKResourceManager: getSound: could not load HUGO/SCARE sound as file " +
+                                GLKFileRef.getGLKPath(mModel, "SND" + sndId, GLKConstants.fileusage_Data) + " does not exist");
+                        return false;
+                    } catch (IOException e) {
+                        GLKLogger.error("GLKResourceManager: getSound: could not read HUGO/SCARE sound file: " + e.getMessage());
+                        return false;
+                    }
+                    return true;
+                case BEBEK:
+                    data = MBebek.getSound(sndId);
+                    if (data == null) {
+                        GLKLogger.error("GLKResourceManager: getSound: could not load Java blorb sound resource: " + sndId);
+                        return false;
+                    }
+                    break;
+                default:
+                    return false;
+            }
+
+            if (data == null) {
+                GLKLogger.error("GLKResourceManager: getSound: could not load sound resource: " + sndId);
+                return false;
+            }
+
             switch (mModel.mTerpID) {
                 case BOCFEL:
                 case GIT:
@@ -124,32 +128,31 @@ public class GLKResourceManager {
                     String chunkType = GLKUtils.id32ToString(chunkInfo[1]);
                     GLKLogger.debug("GLKResourceManager: Attempting to set BLORB sound data source for ID " + sndId + " of type '" + chunkType + "'");
                     s.setDataSource(data, chunkType);
-                    freeBlorbResource();
                     s.prepare();
                     break;
                 }
-                case TADS: {
-                    String chunkType = sndId.substring(sndId.length() - 3, sndId.length());
-                    GLKLogger.debug("GLKResourceManager: Attempting to set TADS sound data source for ID " + sndId + " of type '" + chunkType + "'");
-                    s.setDataSource(data, chunkType);
-                    freeTADSResource();
-                    s.prepare();
-                    break;
-                }
+                case TADS:
                 case BEBEK: {
-                    String chunkType = sndId.substring(sndId.length() - 3, sndId.length());
-                    GLKLogger.debug("GLKResourceManager: Attempting to set BEBEK sound data source for ID " + sndId + " of type '" + chunkType + "'");
+                    String chunkType = (sndId.length() >= 3) ? sndId.substring(sndId.length() - 3) : sndId;
+                    GLKLogger.debug("GLKResourceManager: Attempting to set sound data source for ID " + sndId + " of type '" + chunkType + "'");
                     s.setDataSource(data, chunkType);
                     s.prepare();
                     break;
                 }
             }
+            return true;
         } catch (IOException e) {
             GLKLogger.error("GLKResourceManager: getSound: failed to set data source: " + e.getMessage());
             return false;
+        } finally {
+            if (mModel.mTerpID == com.luxlunae.glk.controller.GLKController.TerpType.BOCFEL
+                    || mModel.mTerpID == com.luxlunae.glk.controller.GLKController.TerpType.GIT
+                    || mModel.mTerpID == com.luxlunae.glk.controller.GLKController.TerpType.GLULXE) {
+                freeBlorbResource();
+            } else if (mModel.mTerpID == com.luxlunae.glk.controller.GLKController.TerpType.TADS) {
+                freeTADSResource();
+            }
         }
-
-        return true;
     }
 
     /**
@@ -191,16 +194,20 @@ public class GLKResourceManager {
                 case TADS:
                     // Try to load the picture from a TADS 2 or 3 resource file
                     data = getTADSResource(imgID);
-                    if (data == null) {
-                        GLKLogger.error("GLKResourceManager: getImage: could not find tads resource: " + imgID);
-                        return null;
+                    try {
+                        data = getTADSResource(imgID);
+                        if (data == null) {
+                            GLKLogger.error("GLKResourceManager: getImage: could not find tads resource: " + imgID);
+                            return null;
+                        }
+                        img = GLKUtils.getBitmapFromByteArray(data, data.length, width, height);
+                        if (img == null) {
+                            GLKLogger.error("GLKResourceManager: getImage: could not decode bitmap!");
+                            return null;
+                        }
+                    } finally {
+                        freeTADSResource();
                     }
-                    img = GLKUtils.getBitmapFromByteArray(data, data.length, width, height);
-                    if (img == null) {
-                        GLKLogger.error("GLKResourceManager: getImage: could not decode bitmap!");
-                        return null;
-                    }
-                    freeTADSResource();
                     break;
                 case HUGO:
                 case SCARE:
@@ -216,14 +223,20 @@ public class GLKResourceManager {
                 case BOCFEL:
                 case GIT:
                 case GLULXE:
-                    // Try to load the picture from a blorb file
-                    data = getBlorbResource(GLKConstants.bb_method_Memory, null, GLKConstants.bb_ID_Pict, Integer.valueOf(imgID));
-                    if (data == null) {
-                        GLKLogger.error("GLKResourceManager: getImage: could not load blorb picture resource: " + imgID);
+                    try {
+                        int picId = Integer.parseInt(imgID);
+                        data = getBlorbResource(GLKConstants.bb_method_Memory, null, GLKConstants.bb_ID_Pict, picId);
+                        if (data == null) {
+                            GLKLogger.error("GLKResourceManager: getImage: could not load blorb picture resource: " + imgID);
+                            return null;
+                        }
+                        img = GLKUtils.getBitmapFromByteArray(data, data.length, width, height);
+                    } catch (NumberFormatException e) {
+                        GLKLogger.error("GLKResourceManager: getImage: invalid blorb picture ID: " + imgID);
                         return null;
+                    } finally {
+                        freeBlorbResource();
                     }
-                    img = GLKUtils.getBitmapFromByteArray(data, data.length, width, height);
-                    freeBlorbResource();
                     break;
                 case BEBEK:
                     // Load the picture from the blorb file (using Java interface)
@@ -305,14 +318,16 @@ public class GLKResourceManager {
             case BOCFEL:
             case GIT:
             case GLULXE:
-                // Try to load picture dimensions from a blorb file
-                byte[] data = getBlorbResource(GLKConstants.bb_method_Memory, null, GLKConstants.bb_ID_Pict, imgID);
-                if (data == null) {
-                    GLKLogger.error("GLKResourceManager: getImageSize: could not load blorb picture resource: " + imgID);
-                    return false;
+                try {
+                    byte[] data = getBlorbResource(GLKConstants.bb_method_Memory, null, GLKConstants.bb_ID_Pict, imgID);
+                    if (data == null) {
+                        GLKLogger.error("GLKResourceManager: getImageSize: could not load blorb picture resource: " + imgID);
+                        return false;
+                    }
+                    BitmapFactory.decodeByteArray(data, 0, data.length, options);
+                } finally {
+                    freeBlorbResource();
                 }
-                BitmapFactory.decodeByteArray(data, 0, data.length, options);
-                freeBlorbResource();
                 break;
             default:
                 GLKLogger.error("GLKResourceManager: getImageSize: don't know how to load image resource for terp " + mModel.mTerpID);

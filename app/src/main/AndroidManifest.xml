@@ -30,7 +30,7 @@
 
         <activity
             android:name="com.luxlunae.glk.GLKActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|navigation|keyboardHidden|uiMode|fontScale|density"
             android:exported="false"
             android:label="@string/app_name"
             android:process=":GLKActivity"

@@ -521,6 +521,7 @@ private fun GameDetailContent(
 ) {
     val dateFormat = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
     val uriHandler = LocalUriHandler.current
+    var pendingDeleteSave by remember(game.ifid) { mutableStateOf<StagedSaveFile?>(null) }
     Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())
@@ -692,12 +693,33 @@ private fun GameDetailContent(
                         IconButton(onClick = { onExportSave(save) }) {
                             Icon(Icons.Default.Share, contentDescription = "Export ${save.fileName} via SAF")
                         }
-                        IconButton(onClick = { onDeleteSave(save) }) {
+                        IconButton(onClick = { pendingDeleteSave = save }) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete ${save.fileName}")
                         }
                     }
                 }
             }
+        }
+
+        pendingDeleteSave?.let { targetSave ->
+            AlertDialog(
+                onDismissRequest = { pendingDeleteSave = null },
+                title = { Text("Delete saved file?") },
+                text = { Text("Permanently delete \"${targetSave.fileName}\"? This cannot be undone.") },
+                dismissButton = {
+                    TextButton(onClick = { pendingDeleteSave = null }) { Text("Cancel") }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            pendingDeleteSave = null
+                            onDeleteSave(targetSave)
+                        }
+                    ) {
+                        Text("Delete", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            )
         }
 
         HorizontalDivider()

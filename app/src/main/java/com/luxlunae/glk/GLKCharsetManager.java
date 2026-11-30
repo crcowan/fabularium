@@ -86,7 +86,7 @@ public class GLKCharsetManager {
         mEncoderUTF8 = getEncoder("UTF-8");
         mEncoderUTF32 = getEncoder(utf32Name);
         mEncoderTADS2 = getEncoder(tads2Charset);
-        if (mDecoderTADS2 == null) {
+        if (mEncoderTADS2 == null) {
             mEncoderTADS2 = mEncoderUTF8;
         }
     }
@@ -158,29 +158,29 @@ public class GLKCharsetManager {
      * @return the decoded string, or "" if there was an error.
      */
     @NonNull
-    public String getTADSString(@NonNull ByteBuffer src, boolean isTads3) {
+    public synchronized String getTADSString(@NonNull ByteBuffer src, boolean isTads3) {
         CharBuffer ret = null;
 
         if (!src.hasRemaining()) {
             return "";
         }
 
+        CharsetDecoder decoder = isTads3 ? mDecoderUTF8 : mDecoderTADS2;
+        if (decoder == null) {
+            return "";
+        }
+
         try {
-            if (isTads3) {
-                if (mDecoderUTF8 != null) {
-                    ret = mDecoderUTF8.decode(src);
-                }
-            } else {
-                if (mDecoderTADS2 != null) {
-                    ret = mDecoderTADS2.decode(src);
-                }
-            }
+            ret = decoder.decode(src);
         } catch (MalformedInputException e) {
+            decoder.reset();
             GLKLogger.error("GLKCharsetManager: TADS decoder: couldn't decode text: malformed input: " + e.getMessage());
         } catch (IllegalStateException e) {
+            decoder.reset();
             GLKLogger.error("GLKCharsetManager: TADS decoder: illegal state exception: " + e.getMessage());
             return "";
         } catch (CharacterCodingException e) {
+            decoder.reset();
             GLKLogger.error("GLKCharsetManager: TADS decoder: character coding exception: " + e.getMessage());
             return "";
         }
@@ -200,26 +200,24 @@ public class GLKCharsetManager {
      * @return the decoded string, or "" if there was an error.
      */
     @NonNull
-    public String getGLKString(@NonNull ByteBuffer src, boolean srcIs32Bit) {
+    public synchronized String getGLKString(@NonNull ByteBuffer src, boolean srcIs32Bit) {
         CharBuffer ret = null;
 
         if (!src.hasRemaining()) {
             return "";
         }
 
+        CharsetDecoder activeDecoder = srcIs32Bit ? mDecoderUTF32 : mDecoderISO_8859_1;
+        if (activeDecoder == null) {
+            return "";
+        }
+
         try {
-            if (srcIs32Bit) {
-                if (mDecoderUTF32 != null) {
-                    ret = mDecoderUTF32.decode(src);
-                }
-            } else {
-                if (mDecoderISO_8859_1 != null) {
-                    ret = mDecoderISO_8859_1.decode(src);
-                }
-            }
+            ret = activeDecoder.decode(src);
         } catch (MalformedInputException e) {
+            activeDecoder.reset();
             GLKLogger.warn("GLKCharsetManager: decoder: couldn't decode text: malformed input: " + e.getMessage());
-            if (srcIs32Bit && mReverseByteOrderIfError) {
+            if (srcIs32Bit && mReverseByteOrderIfError && mDecoderUTF32 != null) {
                 Charset cs = mDecoderUTF32.charset();
                 String charsetName = cs.name();
                 GLKLogger.warn("GLKCharsetManager: UTF32 decoder is currently '" + charsetName + "': will retry with reversed byte order");
@@ -229,6 +227,7 @@ public class GLKCharsetManager {
                     try {
                         ret = mDecoderUTF32.decode(src);
                     } catch (@NonNull IllegalStateException | CharacterCodingException e2) {
+                        mDecoderUTF32.reset();
                         GLKLogger.error("GLKCharsetManager: decoder: reversed byte order ('" +
                                 mDecoderUTF32.charset() + "') didn't work - giving up.");
                         return "";
@@ -236,9 +235,11 @@ public class GLKCharsetManager {
                 }
             }
         } catch (IllegalStateException e) {
+            activeDecoder.reset();
             GLKLogger.error("GLKCharsetManager: decoder: illegal state exception: " + e.getMessage());
             return "";
         } catch (CharacterCodingException e) {
+            activeDecoder.reset();
             GLKLogger.error("GLKCharsetManager: decoder: character coding exception: " + e.getMessage());
             return "";
         }
@@ -260,7 +261,7 @@ public class GLKCharsetManager {
      * @return a new byte buffer containing the encoded string, or NULL if there was an error.
      */
     @Nullable
-    public ByteBuffer putTADSString(@NonNull String src, boolean isTads3) {
+    public synchronized ByteBuffer putTADSString(@NonNull String src, boolean isTads3) {
         // Returns a new bytebuffer containing byte encoding of String src,
         // or NULL if there is an error
         // TADS 3 text is always UTF-8
@@ -275,8 +276,10 @@ public class GLKCharsetManager {
         try {
             ret = encoder.encode(CharBuffer.wrap(src));
         } catch (IllegalStateException e) {
+            encoder.reset();
             GLKLogger.error("GLKCharsetManager: TADS encoder: illegal state exception: " + e.getMessage());
         } catch (CharacterCodingException e) {
+            encoder.reset();
             GLKLogger.error("GLKCharsetManager: TADS encoder: character coding exception: " + e.getMessage());
         }
         return ret;
@@ -296,8 +299,8 @@ public class GLKCharsetManager {
      *
      * @return the number of elements copied into dest.
      */
-    public int putGLKString(@NonNull String src,
-                            @NonNull ByteBuffer dest, boolean destIs32Bit, boolean destIsText) {
+    public synchronized int putGLKString(@NonNull String src,
+                                         @NonNull ByteBuffer dest, boolean destIs32Bit, boolean destIsText) {
         int destPosOld = dest.position();
 
         try {
