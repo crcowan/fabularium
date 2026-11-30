@@ -512,10 +512,20 @@ object GueMapEditor {
         val dir = GueRoomCorner.fromCommand(command) ?: return AutoMapOutcome.Ignored
         if (dir == GueRoomCorner.CORNER) return AutoMapOutcome.Ignored
 
+        val originRoom = doc.rooms[currentRoomIndex]
+        val inferredTitle = extractRoomTitle(statusLines, deltaRuns, telemetry)
+        val normalizedInferred = inferredTitle?.let(::normalizeForDuplicate)
+        val originTitleNorm = normalizeForDuplicate(originRoom.titleLines.firstOrNull() ?: originRoom.singleLineTitle)
+        val statusMovedToNewTitle = normalizedInferred != null &&
+            normalizedInferred.length >= 3 &&
+            originTitleNorm.isNotEmpty() &&
+            normalizedInferred != originTitleNorm
+
         val existing = GueMapPathfinder.outgoingExits(doc, currentRoomIndex).filter { it.direction == dir }
         val vmConfirmedSameRoom = telemetry.hasRoomId &&
             previousRoomKey.isNotEmpty() &&
-            telemetry.roomKey == previousRoomKey
+            telemetry.roomKey == previousRoomKey &&
+            !statusMovedToNewTitle
         if (vmConfirmedSameRoom) {
             val selfLoop = existing.firstOrNull { it.toRoom == currentRoomIndex }
             return if (selfLoop != null) {
@@ -528,20 +538,19 @@ object GueMapEditor {
         val vmConfirmedMove = telemetry.hasRoomId &&
             previousRoomKey.isNotEmpty() &&
             telemetry.roomKey != previousRoomKey
-        if (!vmConfirmedMove && GueMapAutoFollowEngine.isBlockedOutput(transcriptDelta)) {
+        if (!vmConfirmedMove && !statusMovedToNewTitle && GueMapAutoFollowEngine.isBlockedOutput(transcriptDelta)) {
             return AutoMapOutcome.Blocked
         }
 
         if (existing.size == 1) {
             val targetIdx = existing.first().toRoom
             val targetRoom = doc.rooms.getOrNull(targetIdx)
-            val inferred = extractRoomTitle(statusLines, deltaRuns, telemetry)
             val upgradedDoc = if (
-                inferred != null &&
+                inferredTitle != null &&
                 targetRoom != null &&
                 (targetRoom.name.isBlank() || targetRoom.name.startsWith("Room #"))
             ) {
-                updateRoomMetadata(doc, targetIdx, inferred, targetRoom.note, targetRoom.hasBorder)
+                updateRoomMetadata(doc, targetIdx, inferredTitle, targetRoom.note, targetRoom.hasBorder)
             } else {
                 null
             }
@@ -549,14 +558,13 @@ object GueMapEditor {
         }
         if (existing.size > 1) return AutoMapOutcome.Ignored
 
-        val originRoom = doc.rooms[currentRoomIndex]
-        val inferredTitle = extractRoomTitle(statusLines, deltaRuns, telemetry)
-        val normalizedInferred = inferredTitle?.let(::normalizeForDuplicate)
         if (normalizedInferred != null && normalizedInferred.length >= 3 &&
             (dir == GueRoomCorner.IN || dir == GueRoomCorner.OUT)
         ) {
             val adjTitleMatches = GueMapPathfinder.outgoingExits(doc, currentRoomIndex).filter { exit ->
-                normalizeForDuplicate(doc.rooms[exit.toRoom].singleLineTitle) == normalizedInferred
+                val exitRoom = doc.rooms[exit.toRoom]
+                normalizeForDuplicate(exitRoom.singleLineTitle) == normalizedInferred ||
+                    normalizeForDuplicate(exitRoom.titleLines.firstOrNull().orEmpty()) == normalizedInferred
             }
             if (adjTitleMatches.size == 1) {
                 val adj = adjTitleMatches.first()
@@ -570,7 +578,8 @@ object GueMapEditor {
         }
         val duplicateIdx = boundDuplicateIdx ?: if (normalizedInferred != null && normalizedInferred.length >= 3) {
             doc.rooms.indexOfFirst { idxRoom ->
-                !idxRoom.isCorner && normalizeForDuplicate(idxRoom.singleLineTitle) == normalizedInferred
+                !idxRoom.isCorner && (normalizeForDuplicate(idxRoom.singleLineTitle) == normalizedInferred ||
+                    normalizeForDuplicate(idxRoom.titleLines.firstOrNull().orEmpty()) == normalizedInferred)
             }.takeIf { it >= 0 && it != currentRoomIndex }
         } else {
             null

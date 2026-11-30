@@ -6,6 +6,7 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -47,6 +48,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -70,6 +73,7 @@ import com.luxlunae.fabularium.play.LocalGameDoc
 import com.luxlunae.fabularium.prefs.CommandTranscriptInputHelper
 import com.luxlunae.fabularium.prefs.FabulariumSettingsRepository
 import com.luxlunae.fabularium.ui.components.GueMapNewMapDialog
+import com.luxlunae.fabularium.ui.components.GueMapSaveAsDialog
 import com.luxlunae.fabularium.ui.components.InGameDocsDialog
 import com.luxlunae.fabularium.ui.components.InGameGueMapPanel
 import com.luxlunae.fabularium.ui.components.QuickChipEditorDialog
@@ -189,7 +193,14 @@ private fun withRoomArrival(
         ) {
             mutable[previousRoomKey] = previousRoomIndex
         }
-        if (previousRoomKey.isEmpty() || telemetry.roomKey != previousRoomKey || !mutable.containsKey(telemetry.roomKey)) {
+        val sameKeyAcrossDistinctRooms = previousRoomIndex != null &&
+            newRoomIndex != previousRoomIndex &&
+            previousRoomKey.isNotEmpty() &&
+            telemetry.roomKey == previousRoomKey
+        if (sameKeyAcrossDistinctRooms) {
+            // A Global 0 value that stays identical across two distinct rooms is not a room ID.
+            mutable.remove(telemetry.roomKey)
+        } else if (previousRoomKey.isEmpty() || telemetry.roomKey != previousRoomKey || !mutable.containsKey(telemetry.roomKey)) {
             mutable[telemetry.roomKey] = newRoomIndex
         }
         mutable
@@ -267,6 +278,7 @@ fun GlkPlayerScreen(
     var availableMaps by remember { mutableStateOf<List<LocalGameDoc>>(emptyList()) }
     var activeMapFile by remember { mutableStateOf<File?>(null) }
     var activeMapDoc by remember { mutableStateOf<GueMapDocument?>(null) }
+    var loadedDiskDoc by remember { mutableStateOf<GueMapDocument?>(null) }
     var mapLoadError by remember { mutableStateOf<String?>(null) }
     var selectedRoomIndex by remember { mutableStateOf<Int?>(null) }
     var followState by remember { mutableStateOf(GueMapFollowState()) }
@@ -276,6 +288,8 @@ fun GlkPlayerScreen(
     var autoWalkQueue by remember { mutableStateOf<List<GueMapPathfinder.RouteStep>>(emptyList()) }
     var editMode by remember { mutableStateOf(false) }
     var showNewMapDialog by remember { mutableStateOf(false) }
+    var showSaveAsDialog by remember { mutableStateOf(false) }
+    var pendingMapSwitchAfterSavePrompt by remember { mutableStateOf<LocalGameDoc?>(null) }
     var docUndoStack by remember { mutableStateOf<List<Pair<GueMapDocument, GueMapFollowState>>>(emptyList()) }
     var duplicateMergeSuggestion by remember { mutableStateOf<Triple<Int, Int, GueRoomCorner>?>(null) }
     var duplicateOriginRoom by remember { mutableStateOf<Int?>(null) }
@@ -287,6 +301,8 @@ fun GlkPlayerScreen(
     var lastSaveSeqProcessed by remember { mutableLongStateOf(uiState.lastSaveFileEvent?.sequenceId ?: 0L) }
     var pendingRestoreSavePath by remember { mutableStateOf<String?>(null) }
     var lastMaxClearGen by remember { mutableLongStateOf(0L) }
+    var manualAnchorStateVersion by remember { mutableLongStateOf(-1L) }
+    var lastFollowedStateVersion by remember { mutableLongStateOf(-1L) }
     val mapSaveMutex = remember { Mutex() }
 
     val spokenProgress = remember { mutableStateMapOf<Int, TextCursorState>() }
@@ -325,6 +341,14 @@ fun GlkPlayerScreen(
         onConfirmExitGame()
     }
 
+    val isProtectedOriginal = remember(activeMapFile, effectiveIfid, mapReloadSeq) {
+        activeMapFile != null && !GueMapSessionStore.isUserCustomMapFile(context, effectiveIfid, activeMapFile)
+    }
+    val hasUnsavedOriginalEdits = isProtectedOriginal &&
+        loadedDiskDoc != null &&
+        activeMapDoc != null &&
+        activeMapDoc != loadedDiskDoc
+
     val saveActiveMapToDisk: (File, GueMapDocument) -> Unit = { file, docToSave ->
         scope.launch(Dispatchers.IO) {
             mapSaveMutex.withLock {
@@ -334,6 +358,40 @@ fun GlkPlayerScreen(
                             mapLoadError = err.message ?: "Failed to save .gmp file"
                         }
                     }
+            }
+        }
+    }
+
+    val persistOrStageMapDoc: (File?, GueMapDocument) -> Unit = { targetFile, updatedDoc ->
+        if (targetFile != null && GueMapSessionStore.isUserCustomMapFile(context, effectiveIfid, targetFile)) {
+            loadedDiskDoc = updatedDoc
+            saveActiveMapToDisk(targetFile, updatedDoc)
+        }
+    }
+
+    val discardUnsavedMapEdits: () -> Unit = {
+        val baseline = loadedDiskDoc
+        if (baseline != null) {
+            activeMapDoc = baseline
+            docUndoStack = emptyList()
+            duplicateMergeSuggestion = null
+            duplicateOriginRoom = null
+            mapLoadError = null
+            val clampedCur = followState.currentRoomIndex?.takeIf { it in baseline.rooms.indices }
+            val clampedVisited = followState.visitedRooms.filter { it in baseline.rooms.indices }.toSet()
+            val clampedBindings = followState.roomKeyBindings.filterValues { it in baseline.rooms.indices }
+            selectedRoomIndex = selectedRoomIndex?.takeIf { it in baseline.rooms.indices } ?: clampedCur
+            if (clampedCur != followState.currentRoomIndex ||
+                clampedVisited != followState.visitedRooms ||
+                clampedBindings != followState.roomKeyBindings
+            ) {
+                persistFollowState(
+                    followState.copy(
+                        currentRoomIndex = clampedCur,
+                        visitedRooms = clampedVisited,
+                        roomKeyBindings = clampedBindings
+                    )
+                )
             }
         }
     }
@@ -386,7 +444,7 @@ fun GlkPlayerScreen(
                 )
             )
         }
-        activeMapFile?.let { saveActiveMapToDisk(it, normalizedDoc) }
+        persistOrStageMapDoc(activeMapFile, normalizedDoc)
     }
 
     val undoLastMapEdit: () -> Unit = {
@@ -405,7 +463,7 @@ fun GlkPlayerScreen(
                     visitedRooms = prevState.visitedRooms.filter { it in prevDoc.rooms.indices }.toSet()
                 )
             )
-            activeMapFile?.let { saveActiveMapToDisk(it, prevDoc) }
+            persistOrStageMapDoc(activeMapFile, prevDoc)
         }
     }
 
@@ -424,9 +482,12 @@ fun GlkPlayerScreen(
             val decoded = res.getOrNull()
             if (decoded == null) {
                 activeMapDoc = null
+                loadedDiskDoc = null
+                editMode = false
                 mapLoadError = res.exceptionOrNull()?.message ?: "Failed to read .gmp file"
             } else {
                 activeMapDoc = decoded
+                loadedDiskDoc = decoded
                 val baseState = explicitState ?: followState
                 val sameMap = baseState.activeMapPath == file.absolutePath
                 val telemetry = uiState.mapperTelemetry
@@ -445,7 +506,7 @@ fun GlkPlayerScreen(
                 if (validCur == null) {
                     val statusLines = collectStatusLines(uiState.rootWindow)
                     val match = anchorRoomInDoc(decoded, statusLines, telemetry, preservedBindings)
-                    if (match != null && match.isExact) {
+                    if (match != null && (match.isExact || !match.isConnectorStub)) {
                         validCur = match.roomIndex
                         validVisited = validVisited + match.roomIndex
                         if (telemetry.hasRoomId) {
@@ -464,6 +525,7 @@ fun GlkPlayerScreen(
                 selectedRoomIndex = validCur
                 autoWalkQueue = emptyList()
                 pendingTurnCommand = null
+                lastFollowedStateVersion = uiState.stateVersion
                 persistFollowState(nextState)
             }
         }
@@ -524,6 +586,7 @@ fun GlkPlayerScreen(
                 ).copy(activeMapPath = statusMatched.file.absolutePath)
                 activeMapFile = statusMatched.file
                 activeMapDoc = statusMatched.document
+                loadedDiskDoc = statusMatched.document
                 selectedRoomIndex = statusMatched.matchedRoomIndex
                 persistFollowState(anchoredState)
             } else {
@@ -699,6 +762,7 @@ fun GlkPlayerScreen(
         availableMaps,
         activeMapDoc,
         followState.currentRoomIndex,
+        followState.autoFollowEnabled,
         userSelectedMapManually
     ) {
         if (availableMaps.isEmpty()) return@LaunchedEffect
@@ -712,9 +776,11 @@ fun GlkPlayerScreen(
         if (signals.isEmpty() && !hasBoundCurrent) return@LaunchedEffect
 
         val currentMatch = curDoc?.let { anchorRoomInDoc(it, statusLines, telemetry, followState.roomKeyBindings) }
-        if (followState.currentRoomIndex == null && currentMatch != null && currentMatch.isExact) {
+        val curRoomIdx = followState.currentRoomIndex
+        if (curRoomIdx == null && currentMatch != null && (currentMatch.isExact || !currentMatch.isConnectorStub)) {
             crossMapSuggestion = null
             selectedRoomIndex = currentMatch.roomIndex
+            lastFollowedStateVersion = uiState.stateVersion
             persistFollowState(
                 withRoomArrival(
                     state = followState,
@@ -723,6 +789,62 @@ fun GlkPlayerScreen(
                 )
             )
             return@LaunchedEffect
+        }
+
+        // Reconcile room changes triggered outside standard Line input (hyperlinks, Char menus, teleports,
+        // or missed turn completions) without overriding explicit manual user "You Are Here" placement.
+        if (curDoc != null &&
+            curRoomIdx != null &&
+            pendingTurnCommand == null &&
+            followState.autoFollowEnabled &&
+            !followState.autoMapEnabled &&
+            uiState.activeInput is GlkInputRequest.Line &&
+            uiState.stateVersion != manualAnchorStateVersion &&
+            uiState.stateVersion != lastFollowedStateVersion
+        ) {
+            val contradictsExactStatus = currentMatch != null &&
+                currentMatch.isExact &&
+                !currentMatch.isConnectorStub
+            val boundIdx = if (telemetry.hasRoomId) {
+                followState.roomKeyBindings[telemetry.roomKey]?.takeIf {
+                    it in curDoc.rooms.indices &&
+                        it != curRoomIdx &&
+                        (!contradictsExactStatus || currentMatch.roomIndex == it)
+                }
+            } else {
+                null
+            }
+            val targetIdx = boundIdx ?: run {
+                if (currentMatch != null && currentMatch.isExact && !currentMatch.isConnectorStub && currentMatch.roomIndex != curRoomIdx) {
+                    val isAdjacent = GueMapPathfinder.outgoingExits(curDoc, curRoomIdx)
+                        .count { it.toRoom == currentMatch.roomIndex } == 1
+                    val candidateRoom = curDoc.rooms[currentMatch.roomIndex]
+                    val candidateKey = (candidateRoom.titleLines.firstOrNull() ?: candidateRoom.singleLineTitle).trim()
+                    val isUniqueRoom = candidateKey.isNotEmpty() && curDoc.rooms.count { r ->
+                        !r.isCorner && (r.titleLines.firstOrNull() ?: r.singleLineTitle).trim().equals(candidateKey, ignoreCase = true)
+                    } == 1
+                    if (isAdjacent || isUniqueRoom) currentMatch.roomIndex else null
+                } else {
+                    null
+                }
+            }
+            if (targetIdx != null) {
+                crossMapSuggestion = null
+                sessionFollowUndoStack = (sessionFollowUndoStack + followState).takeLast(16)
+                if (selectedRoomIndex == curRoomIdx || selectedRoomIndex == null) {
+                    selectedRoomIndex = targetIdx
+                }
+                lastFollowedStateVersion = uiState.stateVersion
+                persistFollowState(
+                    withRoomArrival(
+                        state = followState,
+                        newRoomIndex = targetIdx,
+                        telemetry = telemetry,
+                        previousRoomIndex = curRoomIdx
+                    )
+                )
+                return@LaunchedEffect
+            }
         }
 
         if (currentMatch == null) {
@@ -741,6 +863,7 @@ fun GlkPlayerScreen(
                 otherMatch.isExactMatch &&
                 !isConnectorStub &&
                 !userSelectedMapManually &&
+                !hasUnsavedOriginalEdits &&
                 !followState.autoMapEnabled &&
                 (followState.currentRoomIndex == null || followState.autoFollowEnabled)
             if (otherMatch != null && shouldAutoSwitch) {
@@ -751,6 +874,7 @@ fun GlkPlayerScreen(
                 duplicateOriginRoom = null
                 activeMapFile = otherMatch.file
                 activeMapDoc = otherMatch.document
+                loadedDiskDoc = otherMatch.document
                 selectedRoomIndex = otherMatch.matchedRoomIndex
                 autoWalkQueue = emptyList()
                 pendingTurnCommand = null
@@ -805,6 +929,17 @@ fun GlkPlayerScreen(
             res.onFailure { err ->
                 mapLoadError = err.message ?: "Could not export .gmp file"
             }
+        }
+    }
+
+    val launchExportGmp: () -> Unit = {
+        val doc = activeMapDoc
+        if (doc != null) {
+            val suggested = (activeMapFile?.nameWithoutExtension ?: doc.name.ifBlank { displayTitle })
+                .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+                .trim('_')
+                .ifBlank { "map" } + ".gmp"
+            exportGmpLauncher.launch(suggested)
         }
     }
 
@@ -925,7 +1060,7 @@ fun GlkPlayerScreen(
                         activeMapDoc = seededDoc
                         selectedRoomIndex = seedIdx
                         persistFollowState(workingFollow)
-                        activeMapFile?.let { saveActiveMapToDisk(it, seededDoc) }
+                        persistOrStageMapDoc(activeMapFile, seededDoc)
                     }
                     if (curRoom != null) {
                         when (
@@ -950,8 +1085,9 @@ fun GlkPlayerScreen(
                                 if (outcome.updatedDoc != null) {
                                     docUndoStack = (docUndoStack + (workingDoc to workingFollow)).takeLast(30)
                                     activeMapDoc = nextDoc
-                                    activeMapFile?.let { saveActiveMapToDisk(it, nextDoc) }
+                                    persistOrStageMapDoc(activeMapFile, nextDoc)
                                 }
+                                lastFollowedStateVersion = uiState.stateVersion
                                 persistFollowState(
                                     withRoomArrival(
                                         state = workingFollow,
@@ -976,6 +1112,7 @@ fun GlkPlayerScreen(
                                 duplicateMergeSuggestion = outcome.duplicateExistingRoomIndex?.let { dupIdx ->
                                     Triple(outcome.newRoomIndex, dupIdx, outcome.direction)
                                 }
+                                lastFollowedStateVersion = uiState.stateVersion
                                 persistFollowState(
                                     withRoomArrival(
                                         state = workingFollow,
@@ -985,7 +1122,7 @@ fun GlkPlayerScreen(
                                         previousRoomIndex = curRoom
                                     )
                                 )
-                                activeMapFile?.let { saveActiveMapToDisk(it, outcome.updatedDoc) }
+                                persistOrStageMapDoc(activeMapFile, outcome.updatedDoc)
                             }
                             is GueMapEditor.AutoMapOutcome.Ignored -> {
                                 if (autoWalkQueue.isNotEmpty()) {
@@ -1017,6 +1154,7 @@ fun GlkPlayerScreen(
                             }
                             is GueMapAutoFollowEngine.FollowDecision.Moved -> {
                                 sessionFollowUndoStack = (sessionFollowUndoStack + followState).takeLast(16)
+                                lastFollowedStateVersion = uiState.stateVersion
                                 val updated = withRoomArrival(
                                     state = followState,
                                     newRoomIndex = decision.newRoomIndex,
@@ -1025,7 +1163,7 @@ fun GlkPlayerScreen(
                                     previousRoomIndex = curRoom
                                 )
                                 persistFollowState(updated)
-                                if (selectedRoomIndex == curRoom) {
+                                if (selectedRoomIndex == curRoom || selectedRoomIndex == null) {
                                     selectedRoomIndex = decision.newRoomIndex
                                 }
                                 advanceAutoWalk(decision.newRoomIndex)
@@ -1035,6 +1173,21 @@ fun GlkPlayerScreen(
                                     autoWalkQueue = emptyList()
                                 }
                             }
+                        }
+                    } else if (curRoom == null && followState.autoFollowEnabled) {
+                        autoWalkQueue = emptyList()
+                        val anchored = anchorRoomInDoc(doc, statusLines, telemetry, followState.roomKeyBindings)
+                        if (anchored != null && (anchored.isExact || !anchored.isConnectorStub)) {
+                            lastFollowedStateVersion = uiState.stateVersion
+                            selectedRoomIndex = anchored.roomIndex
+                            persistFollowState(
+                                withRoomArrival(
+                                    state = followState,
+                                    newRoomIndex = anchored.roomIndex,
+                                    telemetry = telemetry,
+                                    previousRoomKey = pending.preTurnRoomKey
+                                )
+                            )
                         }
                     } else {
                         autoWalkQueue = emptyList()
@@ -1212,6 +1365,7 @@ fun GlkPlayerScreen(
                             duplicateOriginRoom = null
                             activeMapFile = match.file
                             activeMapDoc = match.document
+                            loadedDiskDoc = match.document
                             mapLoadError = null
                             selectedRoomIndex = match.matchedRoomIndex
                             autoWalkQueue = emptyList()
@@ -1253,17 +1407,23 @@ fun GlkPlayerScreen(
                                     visitedRooms = relinked.visitedRooms
                                 )
                             )
-                            activeMapFile?.let { saveActiveMapToDisk(it, relinked.document) }
+                            persistOrStageMapDoc(activeMapFile, relinked.document)
                         },
                         autoFollowEnabled = followState.autoFollowEnabled,
                         showFullMap = followState.showFullMap,
                         autoWalkActive = autoWalkQueue.isNotEmpty(),
-                        editMode = editMode,
+                        editMode = editMode && activeMapDoc != null,
+                        isProtectedOriginal = isProtectedOriginal,
+                        hasUnsavedChanges = hasUnsavedOriginalEdits,
                         autoMapEnabled = followState.autoMapEnabled,
                         canUndoEdit = docUndoStack.isNotEmpty(),
                         onSelectMapFile = { mapDoc ->
-                            userSelectedMapManually = true
-                            loadSelectedMapFile(File(mapDoc.filePath), null)
+                            if (hasUnsavedOriginalEdits && mapDoc.filePath != activeMapFile?.absolutePath) {
+                                pendingMapSwitchAfterSavePrompt = mapDoc
+                            } else {
+                                userSelectedMapManually = true
+                                loadSelectedMapFile(File(mapDoc.filePath), null)
+                            }
                         },
                         onImportGmpClicked = {
                             importGmpLauncher.launch(arrayOf("*/*"))
@@ -1271,26 +1431,17 @@ fun GlkPlayerScreen(
                         onCreateNewMapClicked = {
                             showNewMapDialog = true
                         },
-                        onExportGmpClicked = if (activeMapDoc != null) {
-                            {
-                                val doc = activeMapDoc ?: return@InGameGueMapPanel
-                                val suggested = (activeMapFile?.nameWithoutExtension ?: doc.name.ifBlank { displayTitle })
-                                    .replace(Regex("[^A-Za-z0-9._-]+"), "_")
-                                    .trim('_')
-                                    .ifBlank { "map" } + ".gmp"
-                                exportGmpLauncher.launch(suggested)
-                            }
-                        } else {
-                            null
-                        },
+                        onExportGmpClicked = if (activeMapDoc != null) launchExportGmp else null,
                         onToggleAutoFollow = {
                             persistFollowState(followState.copy(autoFollowEnabled = !followState.autoFollowEnabled))
                         },
                         onToggleShowFullMap = {
                             persistFollowState(followState.copy(showFullMap = !followState.showFullMap))
                         },
-                        onToggleEditMode = {
-                            editMode = !editMode
+                        onToggleEditMode = if (activeMapDoc != null) {
+                            { editMode = !editMode }
+                        } else {
+                            null
                         },
                         onToggleAutoMap = {
                             val nextEnabled = !followState.autoMapEnabled
@@ -1320,7 +1471,7 @@ fun GlkPlayerScreen(
                                         telemetry = uiState.mapperTelemetry
                                     )
                                 )
-                                activeMapFile?.let { saveActiveMapToDisk(it, seededDoc) }
+                                persistOrStageMapDoc(activeMapFile, seededDoc)
                             } else {
                                 persistFollowState(
                                     followState.copy(
@@ -1331,7 +1482,13 @@ fun GlkPlayerScreen(
                             }
                         },
                         onUndoEdit = undoLastMapEdit,
-                        onMutateDocument = applyMapMutation,
+                        onSaveAsClicked = if (activeMapDoc != null) {
+                            { showSaveAsDialog = true }
+                        } else {
+                            null
+                        },
+                        onDiscardUnsavedClicked = if (hasUnsavedOriginalEdits) discardUnsavedMapEdits else null,
+                        onMutateDocument = if (activeMapDoc != null) applyMapMutation else null,
                         defaultNewRoomTitle = GueMapEditor.extractRoomTitle(
                             statusLines = collectStatusLines(uiState.rootWindow),
                             deltaRuns = collectRecentBufferRuns(uiState.windowsById),
@@ -1340,6 +1497,7 @@ fun GlkPlayerScreen(
                         onSelectRoom = { selectedRoomIndex = it },
                         onSetCurrentRoom = { idx ->
                             autoWalkQueue = emptyList()
+                            manualAnchorStateVersion = uiState.stateVersion
                             persistFollowState(
                                 withRoomArrival(
                                     state = followState,
@@ -1495,12 +1653,15 @@ fun GlkPlayerScreen(
                     Surface(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(12.dp),
+                            .padding(12.dp)
+                            .clip(RoundedCornerShape(16.dp)),
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface
                     ) {
                         mapPanelContent(
-                            Modifier.fillMaxSize(),
+                            Modifier
+                                .fillMaxSize()
+                                .clipToBounds(),
                             if (isWideScreen) "Split" else null,
                             if (isWideScreen) { { forceFullMapDialog = false } } else null
                         )
@@ -1566,6 +1727,7 @@ fun GlkPlayerScreen(
                         crossMapSuggestion = null
                         activeMapFile = file
                         activeMapDoc = normalizedDoc
+                        loadedDiskDoc = normalizedDoc
                         mapLoadError = null
                         selectedRoomIndex = seedIdx
                         autoWalkQueue = emptyList()
@@ -1595,6 +1757,109 @@ fun GlkPlayerScreen(
                 }
             },
             onDismiss = { showNewMapDialog = false }
+        )
+    }
+
+    if (showSaveAsDialog) {
+        val docToCopy = activeMapDoc
+        if (docToCopy == null) {
+            showSaveAsDialog = false
+        } else {
+            val baseName = docToCopy.name.trim().ifBlank { displayTitle }
+            val defaultTitle = if (isProtectedOriginal && !baseName.endsWith("(Custom)", ignoreCase = true)) {
+                "$baseName (Custom)"
+            } else {
+                baseName
+            }
+            val defaultFileName = GueMapSessionStore.suggestSaveAsFileName(activeMapFile, docToCopy, displayTitle)
+            GueMapSaveAsDialog(
+                initialTitle = defaultTitle,
+                initialFileName = defaultFileName,
+                onConfirmSaveCopy = { newTitle, newFileName ->
+                    showSaveAsDialog = false
+                    val pendingSwitch = pendingMapSwitchAfterSavePrompt
+                    pendingMapSwitchAfterSavePrompt = null
+                    scope.launch {
+                        val saved = withContext(Dispatchers.IO) {
+                            runCatching {
+                                GueMapSessionStore.saveMapAsNewFile(
+                                    context = context,
+                                    ifid = effectiveIfid,
+                                    mapTitle = newTitle,
+                                    fileName = newFileName,
+                                    doc = docToCopy
+                                )
+                            }
+                        }
+                        saved.onSuccess { (savedFile, savedDoc) ->
+                            mapReloadSeq++
+                            if (pendingSwitch != null) {
+                                userSelectedMapManually = true
+                                loadSelectedMapFile(File(pendingSwitch.filePath), null)
+                            } else {
+                                userSelectedMapManually = true
+                                docUndoStack = emptyList()
+                                duplicateMergeSuggestion = null
+                                duplicateOriginRoom = null
+                                activeMapFile = savedFile
+                                activeMapDoc = savedDoc
+                                loadedDiskDoc = savedDoc
+                                mapLoadError = null
+                                val curIdx = followState.currentRoomIndex?.takeIf { it in savedDoc.rooms.indices }
+                                val visited = followState.visitedRooms.filter { it in savedDoc.rooms.indices }.toSet() +
+                                    setOfNotNull(curIdx)
+                                val bindings = followState.roomKeyBindings.filterValues { it in savedDoc.rooms.indices }
+                                selectedRoomIndex = selectedRoomIndex?.takeIf { it in savedDoc.rooms.indices } ?: curIdx
+                                persistFollowState(
+                                    followState.copy(
+                                        activeMapPath = savedFile.absolutePath,
+                                        currentRoomIndex = curIdx,
+                                        visitedRooms = visited,
+                                        roomKeyBindings = bindings
+                                    )
+                                )
+                            }
+                        }.onFailure { err ->
+                            mapLoadError = err.message ?: "Could not save map copy"
+                        }
+                    }
+                },
+                onExportExternal = launchExportGmp,
+                onDismiss = { showSaveAsDialog = false }
+            )
+        }
+    }
+
+    val switchTarget = pendingMapSwitchAfterSavePrompt
+    if (switchTarget != null && !showSaveAsDialog) {
+        AlertDialog(
+            onDismissRequest = { pendingMapSwitchAfterSavePrompt = null },
+            title = { Text("Save changes to map?") },
+            text = {
+                Text("You edited a downloaded map. Save a copy before switching to \"${switchTarget.displayName}\", or discard your unsaved edits?")
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { pendingMapSwitchAfterSavePrompt = null }) {
+                        Text("Cancel")
+                    }
+                    TextButton(
+                        onClick = {
+                            discardUnsavedMapEdits()
+                            pendingMapSwitchAfterSavePrompt = null
+                            userSelectedMapManually = true
+                            loadSelectedMapFile(File(switchTarget.filePath), null)
+                        }
+                    ) {
+                        Text("Discard")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSaveAsDialog = true }) {
+                    Text("Save As…")
+                }
+            }
         )
     }
 

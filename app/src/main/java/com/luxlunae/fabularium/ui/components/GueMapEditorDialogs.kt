@@ -44,11 +44,13 @@ import com.luxlunae.fabularium.play.GueEdgeFlags
 import com.luxlunae.fabularium.play.GueMapDocument
 import com.luxlunae.fabularium.play.GueMapEdge
 import com.luxlunae.fabularium.play.GueMapEditor
+import com.luxlunae.fabularium.play.GueMapPathfinder
 import com.luxlunae.fabularium.play.GueMapRoom
 import com.luxlunae.fabularium.play.GueRoomCorner
+import java.util.Locale
 
 enum class GueMapEditTool(val label: String) {
-    SELECT("Select"),
+    SELECT("Edit"),
     MOVE("Move"),
     ADD_ROOM("+ Room"),
     LINK("Link")
@@ -148,6 +150,7 @@ fun GueMapEditRoomDialog(
     initialNote: String,
     initialBorder: Boolean,
     onConfirm: (name: String, note: String, hasBorder: Boolean) -> Unit,
+    onDeleteRoom: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     var name by remember(initialName) { mutableStateOf(initialName) }
@@ -196,6 +199,20 @@ fun GueMapEditRoomDialog(
                     maxLines = 5,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (onDeleteRoom != null) {
+                    TextButton(onClick = onDeleteRoom) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (isCorner) "Delete Corner Bend" else "Delete Room",
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
             }
         },
         dismissButton = {
@@ -519,4 +536,293 @@ private fun describeEdgeForRoom(doc: GueMapDocument, edge: GueMapEdge, ownerIdx:
         else -> "<->"
     }
     return "$dirLabel $dirArrow $targetLabel"
+}
+
+/**
+ * Read-only popup showing full room notes, hints, exits, stub clues, and route actions when
+ * tapping a map node outside edit mode.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun GueMapRoomDetailsDialog(
+    doc: GueMapDocument,
+    roomIndex: Int,
+    room: GueMapRoom,
+    isCurrentLocation: Boolean,
+    isVisited: Boolean,
+    hasSessionTracking: Boolean,
+    exits: List<GueMapPathfinder.ExitLink>,
+    plannedRoute: List<GueMapPathfinder.RouteStep>,
+    autoWalkActive: Boolean,
+    canStepFromHere: Boolean,
+    onStepCommand: ((String) -> Unit)? = null,
+    onAutoWalkRoute: ((List<GueMapPathfinder.RouteStep>) -> Unit)? = null,
+    onCancelAutoWalk: (() -> Unit)? = null,
+    onSetCurrentRoom: (() -> Unit)? = null,
+    onInspectTargetRoom: (Int) -> Unit = {},
+    onDismiss: () -> Unit
+) {
+    val stubEdges = remember(doc, roomIndex) {
+        doc.edges.filter { it.room1 == roomIndex && it.hasNoTarget }
+    }
+    val displayTitle = room.titleLines.joinToString("\n").ifBlank {
+        if (room.isCorner) "Corner Bend #$roomIndex" else "Room #$roomIndex"
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(displayTitle)
+                if (!room.isCorner && (isCurrentLocation || hasSessionTracking)) {
+                    val statusLabel = when {
+                        isCurrentLocation -> "Current location"
+                        isVisited -> "Visited"
+                        else -> "Not yet visited"
+                    }
+                    Text(
+                        text = statusLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isCurrentLocation) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Notes & Hints",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = room.note.trim().ifBlank { "No notes or hints recorded for this room." },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (room.note.isNotBlank()) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                }
+
+                if (exits.isNotEmpty() && !room.isCorner) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Exits (${exits.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            exits.forEach { exit ->
+                                val targetName = doc.rooms.getOrNull(exit.toRoom)?.singleLineTitle
+                                    ?.takeIf { it.isNotBlank() } ?: "Room #${exit.toRoom}"
+                                val tag = when {
+                                    exit.isObstructed -> " (blocked?)"
+                                    else -> ""
+                                }
+                                val cmd = exit.direction.commandWord
+                                AssistChip(
+                                    onClick = {
+                                        if (onStepCommand != null && canStepFromHere && cmd != null) {
+                                            onStepCommand(cmd)
+                                            onDismiss()
+                                        } else {
+                                            onInspectTargetRoom(exit.toRoom)
+                                        }
+                                    },
+                                    label = {
+                                        Text(
+                                            text = "${exit.direction.displayLabel}: $targetName$tag",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (stubEdges.isNotEmpty() && !room.isCorner) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Map Clues",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        stubEdges.forEach { edge ->
+                            Text(
+                                text = describeEdgeForRoom(doc, edge, roomIndex),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                if (!room.isCorner && !isCurrentLocation && plannedRoute.isNotEmpty()) {
+                    HorizontalDivider()
+                    val routeSummary = plannedRoute.joinToString(" -> ") {
+                        it.direction.commandWord?.uppercase(Locale.ROOT) ?: "?"
+                    }
+                    Text(
+                        text = "Route (${plannedRoute.size}): $routeSummary",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val firstCmd = plannedRoute.firstOrNull()?.command
+                        if (onStepCommand != null && firstCmd != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onStepCommand(firstCmd)
+                                    onDismiss()
+                                }
+                            ) {
+                                Text("Step: ${firstCmd.uppercase(Locale.ROOT)}")
+                            }
+                        }
+                        if (autoWalkActive && onCancelAutoWalk != null) {
+                            OutlinedButton(onClick = onCancelAutoWalk) {
+                                Text("Stop Walk")
+                            }
+                        } else if (onAutoWalkRoute != null && plannedRoute.size > 1) {
+                            OutlinedButton(
+                                onClick = {
+                                    onAutoWalkRoute(plannedRoute)
+                                    onDismiss()
+                                }
+                            ) {
+                                Text("Auto-Walk (${plannedRoute.size})")
+                            }
+                        }
+                    }
+                }
+
+                if (doc.note.isNotBlank()) {
+                    HorizontalDivider()
+                    Text(
+                        text = "Map Notes: ${doc.note.trim()}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            if (!room.isCorner && onSetCurrentRoom != null && !isCurrentLocation) {
+                TextButton(
+                    onClick = {
+                        onSetCurrentRoom()
+                        onDismiss()
+                    }
+                ) {
+                    Text("You Are Here")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        }
+    )
+}
+
+/**
+ * Dialog for saving a copy of a map (such as an edited downloaded `.gmp`) into the game's
+ * writable `maps/` directory without modifying the original file.
+ */
+@Composable
+fun GueMapSaveAsDialog(
+    initialTitle: String,
+    initialFileName: String,
+    onConfirmSaveCopy: (mapTitle: String, fileName: String) -> Unit,
+    onExportExternal: (() -> Unit)? = null,
+    onDismiss: () -> Unit
+) {
+    var title by remember(initialTitle) { mutableStateOf(initialTitle) }
+    var fileName by remember(initialFileName) { mutableStateOf(initialFileName) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Save Map As") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Saves a new writable copy in this game's maps folder so the original downloaded map stays untouched.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Map title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = fileName,
+                    onValueChange = { fileName = it },
+                    label = { Text("File name (.gmp)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (onExportExternal != null) {
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onExportExternal()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Export to external folder…")
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val cleanTitle = title.trim().ifBlank { "Custom Map" }
+                    val cleanFile = fileName.trim().ifBlank { cleanTitle }
+                    onConfirmSaveCopy(cleanTitle, cleanFile)
+                }
+            ) {
+                Text("Save Copy")
+            }
+        }
+    )
 }

@@ -510,19 +510,121 @@ object GueMapSessionStore {
         val targetDir = resolveMapsDir(context, ifid, createIfMissing = true)
             ?: throw IOException("Missing IFID for game map directory")
         val cleanTitle = title.trim().ifBlank { "Custom Map" }
-        val baseStem = FabulariumStorageManager.sanitizeFileName(cleanTitle, "custom_map")
+        return writeUniqueMapFileInDir(
+            targetDir = targetDir,
+            requestedName = cleanTitle,
+            mapTitle = cleanTitle,
+            initialDoc = initialDoc,
+            defaultStem = "custom_map"
+        )
+    }
+
+    /**
+     * Saves a copy of [doc] under a new unique `.gmp` filename inside `GameData/<ifid>/maps/`
+     * so edits to downloaded or external maps never overwrite the original file.
+     */
+    fun saveMapAsNewFile(
+        context: Context,
+        ifid: String,
+        mapTitle: String,
+        fileName: String,
+        doc: GueMapDocument
+    ): Pair<File, GueMapDocument> {
+        val targetDir = resolveMapsDir(context, ifid, createIfMissing = true)
+            ?: throw IOException("Missing IFID for game map directory")
+        val cleanTitle = mapTitle.trim().ifBlank { doc.name.trim().ifBlank { "Custom Map" } }
+        val requestedFile = fileName.trim().ifBlank { cleanTitle }
+        return writeUniqueMapFileInDir(
+            targetDir = targetDir,
+            requestedName = requestedFile,
+            mapTitle = cleanTitle,
+            initialDoc = doc,
+            defaultStem = "custom_map"
+        )
+    }
+
+    internal fun writeUniqueMapFileInDir(
+        targetDir: File,
+        requestedName: String,
+        mapTitle: String,
+        initialDoc: GueMapDocument,
+        defaultStem: String = "custom_map"
+    ): Pair<File, GueMapDocument> {
+        if (!targetDir.exists() && !targetDir.mkdirs()) {
+            throw IOException("Could not create maps directory: ${targetDir.absolutePath}")
+        }
+        val baseStem = FabulariumStorageManager.sanitizeFileName(requestedName, defaultStem)
             .removeSuffix(".gmp")
             .removeSuffix(".GMP")
-            .ifBlank { "custom_map" }
+            .ifBlank { defaultStem }
         var candidate = FabulariumStorageManager.ensureChildInsideDir(targetDir, "$baseStem.gmp")
         var counter = 2
         while (candidate.exists()) {
             candidate = FabulariumStorageManager.ensureChildInsideDir(targetDir, "${baseStem}_$counter.gmp")
             counter++
         }
-        val normalizedDoc = GueMapEditor.normalizePositiveCoords(initialDoc.copy(name = cleanTitle))
+        val normalizedDoc = GueMapEditor.normalizePositiveCoords(initialDoc.copy(name = mapTitle))
         saveMapDocument(candidate, normalizedDoc)
         return candidate to normalizedDoc
+    }
+
+    /**
+     * Returns a suggested `Save As` filename (without overwriting the original file).
+     */
+    fun suggestSaveAsFileName(file: File?, doc: GueMapDocument, fallbackTitle: String): String {
+        val base = (file?.nameWithoutExtension ?: doc.name.ifBlank { fallbackTitle })
+            .trim()
+            .ifBlank { "custom_map" }
+        val sanitized = FabulariumStorageManager.sanitizeFileName(base, "custom_map")
+            .removeSuffix(".gmp")
+            .removeSuffix(".GMP")
+            .ifBlank { "custom_map" }
+        val stem = if (sanitized.endsWith("_custom", ignoreCase = true)) {
+            sanitized
+        } else {
+            "${sanitized}_custom"
+        }
+        return "$stem.gmp"
+    }
+
+    /**
+     * Returns true when [file] lives inside the game's writable `maps/` directory rather than
+     * a downloaded `docs/` cache or companion folder, so edits can auto-save directly to it.
+     */
+    fun isUserCustomMapFile(context: Context, ifid: String, file: File?): Boolean {
+        if (file == null) return false
+        val safeIfid = ifid.trim()
+        if (safeIfid.isEmpty()) return false
+        val mapsDirs = buildList {
+            resolveMapsDir(context, safeIfid, createIfMissing = false)?.let(::add)
+            FabulariumStorageManager.listExistingGameDataDirs(context, safeIfid).forEach { dir ->
+                add(File(dir, MAPS_SUBDIR))
+            }
+        }
+        return isMapFileInsideMapsDirs(file, mapsDirs)
+    }
+
+    internal fun isMapFileInsideMapsDirs(file: File?, mapsDirs: List<File>): Boolean {
+        if (!isMapFileEditable(file) || mapsDirs.isEmpty()) return false
+        val targetCanon = runCatching { file!!.canonicalFile }.getOrElse { file!! }
+        return mapsDirs.any { mapsDir ->
+            val dirCanon = runCatching { mapsDir.canonicalFile }.getOrElse { mapsDir }
+            val prefix = dirCanon.path.trimEnd(File.separatorChar) + File.separatorChar
+            targetCanon.path.startsWith(prefix)
+        }
+    }
+
+    /**
+     * Returns true when [file] (or its parent directory for a new map) is writable on disk.
+     */
+    fun isMapFileEditable(file: File?): Boolean {
+        if (file == null) return false
+        val parent = file.parentFile
+        return if (file.exists()) {
+            file.isFile && file.canWrite() && (parent == null || parent.canWrite())
+        } else {
+            parent != null && parent.isDirectory && parent.canWrite()
+        }
     }
 
     /**
@@ -659,9 +761,20 @@ object GueMapAutoFollowEngine {
         val dir = GueRoomCorner.fromCommand(command)
         val exits = GueMapPathfinder.outgoingExits(doc, currentRoomIndex)
 
+        val combinedStatus = buildStatusSignals(statusLines, telemetry)
+        val statusMatch = matchRoomFromTurnSignals(doc, combinedStatus, deltaRuns)
+        val statusMovedElsewhere = statusMatch != null &&
+            statusMatch.isExact &&
+            !statusMatch.isConnectorStub &&
+            statusMatch.roomIndex != currentRoomIndex
+
+        // Only treat unchanged VM roomKey as an authoritative block when the visible status bar /
+        // heading did NOT clearly transition to a different room (guards against Z4/v5+ stories
+        // whose Global 0 does not track room IDs).
         val vmConfirmedSameRoom = telemetry.hasRoomId &&
             previousRoomKey.isNotEmpty() &&
-            telemetry.roomKey == previousRoomKey
+            telemetry.roomKey == previousRoomKey &&
+            !statusMovedElsewhere
         if (vmConfirmedSameRoom) {
             if (dir != null) {
                 val selfLoop = exits.firstOrNull { it.direction == dir && it.toRoom == currentRoomIndex }
@@ -677,9 +790,12 @@ object GueMapAutoFollowEngine {
             previousRoomKey.isNotEmpty() &&
             telemetry.roomKey != previousRoomKey
 
-        if (telemetry.hasRoomId) {
+        if (telemetry.hasRoomId && (previousRoomKey.isEmpty() || telemetry.roomKey != previousRoomKey)) {
             val boundTargetIdx = roomKeyToIndex[telemetry.roomKey]?.takeIf { it in doc.rooms.indices }
-            if (boundTargetIdx != null && boundTargetIdx != currentRoomIndex) {
+            if (boundTargetIdx != null &&
+                boundTargetIdx != currentRoomIndex &&
+                (!statusMovedElsewhere || statusMatch.roomIndex == boundTargetIdx)
+            ) {
                 val exactDir = dir?.let { d -> exits.firstOrNull { it.direction == d && it.toRoom == boundTargetIdx } }
                 if (exactDir != null) return FollowDecision.Moved(boundTargetIdx, exactDir.direction)
                 val adjMatches = exits.filter { it.toRoom == boundTargetIdx }
@@ -688,11 +804,8 @@ object GueMapAutoFollowEngine {
             }
         }
 
-        val blocked = if (vmConfirmedMove) false else isBlockedOutput(transcriptDelta)
+        val blocked = if (vmConfirmedMove || statusMovedElsewhere) false else isBlockedOutput(transcriptDelta)
         if (dir != null && blocked) return FollowDecision.Blocked
-
-        val combinedStatus = buildStatusSignals(statusLines, telemetry)
-        val statusMatch = matchRoomFromTurnSignals(doc, combinedStatus, deltaRuns)
 
         if (dir != null) {
             val dirMatches = exits.filter { it.direction == dir }
@@ -759,11 +872,14 @@ object GueMapAutoFollowEngine {
             !statusMatch.isConnectorStub &&
             statusMatch.roomIndex != currentRoomIndex
         ) {
-            val matchedNorm = normalizeTitle(doc.rooms[statusMatch.roomIndex].singleLineTitle)
+            val matchedRoom = doc.rooms[statusMatch.roomIndex]
+            val matchedNorm = normalizeTitle(matchedRoom.singleLineTitle)
+            val matchedFirstNorm = normalizeTitle(matchedRoom.titleLines.firstOrNull().orEmpty())
             val duplicateCount = doc.rooms.count { r ->
                 !r.isCorner &&
                     !isConnectorStubTitle(normalizeTitle(r.singleLineTitle)) &&
-                    normalizeTitle(r.singleLineTitle) == matchedNorm
+                    (normalizeTitle(r.singleLineTitle) == matchedNorm ||
+                        (matchedFirstNorm.isNotEmpty() && normalizeTitle(r.titleLines.firstOrNull().orEmpty()) == matchedFirstNorm))
             }
             if (duplicateCount == 1) {
                 return FollowDecision.Moved(statusMatch.roomIndex, dir ?: GueRoomCorner.CORNER)
@@ -814,8 +930,11 @@ object GueMapAutoFollowEngine {
             .filter { it.toRoom != currentRoomIndex }
             .distinctBy { it.toRoom }
             .filter { exit ->
-                val titleNorm = normalizeTitle(doc.rooms[exit.toRoom].singleLineTitle)
-                titleNorm.length >= 3 && titleNorm in leadingLines
+                val room = doc.rooms[exit.toRoom]
+                val titleNorm = normalizeTitle(room.singleLineTitle)
+                val firstLineNorm = normalizeTitle(room.titleLines.firstOrNull().orEmpty())
+                (titleNorm.length >= 3 && titleNorm in leadingLines) ||
+                    (firstLineNorm.length >= 3 && firstLineNorm in leadingLines)
             }
         return if (distinctByRoom.size == 1) distinctByRoom.first() else null
     }
@@ -856,7 +975,7 @@ object GueMapAutoFollowEngine {
         val normalizedCandidates = candidates.map(::normalizeTitle).filter { it.length >= 3 }.distinct()
         if (normalizedCandidates.isEmpty()) return null
 
-        // Pass 1: Exact normalized title match on primary (non-connector) rooms first, then connector rooms
+        // Pass 1a: Exact normalized full title match on primary (non-connector) rooms
         for (cand in normalizedCandidates) {
             val primaryIdx = doc.rooms.indexOfFirst { room ->
                 val title = normalizeTitle(room.singleLineTitle)
@@ -864,20 +983,35 @@ object GueMapAutoFollowEngine {
             }
             if (primaryIdx >= 0) return StatusRoomMatch(primaryIdx, isExact = true, isConnectorStub = false)
         }
+        // Pass 1b: Exact match against line 1 of multi-line GUEmap boxes (e.g. "West of House\n(Mailbox)")
+        for (cand in normalizedCandidates) {
+            val line1Idx = doc.rooms.indexOfFirst { room ->
+                val full = normalizeTitle(room.singleLineTitle)
+                val line1 = normalizeTitle(room.titleLines.firstOrNull().orEmpty())
+                !room.isCorner && !isConnectorStubTitle(full) && line1.isNotEmpty() && line1 == cand
+            }
+            if (line1Idx >= 0) return StatusRoomMatch(line1Idx, isExact = true, isConnectorStub = false)
+        }
+        // Pass 1c: Exact match on connector rooms
         for (cand in normalizedCandidates) {
             val anyIdx = doc.rooms.indexOfFirst { room ->
-                !room.isCorner && normalizeTitle(room.singleLineTitle) == cand
+                if (room.isCorner) return@indexOfFirst false
+                val full = normalizeTitle(room.singleLineTitle)
+                val line1 = normalizeTitle(room.titleLines.firstOrNull().orEmpty())
+                full == cand || (line1.isNotEmpty() && line1 == cand)
             }
             if (anyIdx >= 0) return StatusRoomMatch(anyIdx, isExact = true, isConnectorStub = true)
         }
 
-        // Pass 2: Safe prefix/contains match when candidate is reasonably specific
+        // Pass 2: Safe prefix/contains match when candidate is reasonably specific (handles short names >= 4 too if unique)
         for (cand in normalizedCandidates) {
-            if (cand.length < 6) continue
+            if (cand.length < 4) continue
             val partialMatches = doc.rooms.withIndex().filter { (_, room) ->
                 val title = normalizeTitle(room.singleLineTitle)
-                !room.isCorner && !isConnectorStubTitle(title) && title.length >= 6 &&
-                    (title.contains(cand) || cand.contains(title))
+                val line1 = normalizeTitle(room.titleLines.firstOrNull().orEmpty())
+                !room.isCorner && !isConnectorStubTitle(title) && title.length >= 4 &&
+                    ((cand.length >= 6 && (title.contains(cand) || cand.contains(title))) ||
+                        title.startsWith(cand) || line1.startsWith(cand))
             }
             if (partialMatches.size == 1) {
                 return StatusRoomMatch(partialMatches.first().index, isExact = false, isConnectorStub = false)

@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -63,6 +65,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -304,6 +307,7 @@ fun GueMapExplorerPane(
     canUndoEdit: Boolean = false,
     onToggleAutoMap: (() -> Unit)? = null,
     onUndoEdit: (() -> Unit)? = null,
+    onSaveAsClicked: (() -> Unit)? = null,
     onMutateDocument: ((newDoc: GueMapDocument, nextSelectedRoom: Int?, nextCurrentRoom: Int?, nextVisitedRooms: Set<Int>?) -> Unit)? = null,
     defaultNewRoomTitle: String? = null,
     headerExtra: (@Composable () -> Unit)? = null
@@ -329,16 +333,24 @@ fun GueMapExplorerPane(
 
     var editTool by remember(mapSessionKey) { mutableStateOf(GueMapEditTool.SELECT) }
     var linkSourceRoom by remember(mapSessionKey) { mutableStateOf<Int?>(null) }
+    var editingRoomIdx by remember { mutableStateOf<Int?>(null) }
+    var inspectingRoomIdx by remember(mapSessionKey) { mutableStateOf<Int?>(null) }
     LaunchedEffect(canMutate, editTool) {
-        if (!canMutate || editTool != GueMapEditTool.LINK) {
+        if (!canMutate) {
+            editingRoomIdx = null
             linkSourceRoom = null
+            editTool = GueMapEditTool.SELECT
+        } else {
+            inspectingRoomIdx = null
+            if (editTool != GueMapEditTool.LINK) {
+                linkSourceRoom = null
+            }
         }
     }
 
     // Active editor dialogs
     var pendingAddAtGrid by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var pendingQuickAddDir by remember { mutableStateOf<Pair<Int, GueRoomCorner>?>(null) }
-    var editingRoomIdx by remember { mutableStateOf<Int?>(null) }
     var showEditMapInfo by remember { mutableStateOf(false) }
     var pendingConnectPair by remember { mutableStateOf<Triple<Int, Int?, GueRoomCorner>?>(null) }
     var pendingDeleteConfirmIdx by remember { mutableStateOf<Int?>(null) }
@@ -367,7 +379,7 @@ fun GueMapExplorerPane(
             val fitScale = min(
                 viewportSize.width / bounds.width.coerceAtLeast(1f),
                 viewportSize.height / bounds.height.coerceAtLeast(1f)
-            ).coerceIn(0.25f, 1.8f)
+            ).coerceIn(0.10f, 1.8f)
             scale = fitScale
             pan = Offset(
                 x = viewportSize.width / 2f - bounds.center.x * fitScale,
@@ -439,7 +451,7 @@ fun GueMapExplorerPane(
         lastCenteredRoom = idx
     }
 
-    Column(modifier = modifier) {
+    Column(modifier = modifier.clipToBounds()) {
         headerExtra?.invoke()
 
         // Map title + compact zoom/search toolbar
@@ -470,38 +482,58 @@ fun GueMapExplorerPane(
                 Text(
                     text = subtitleText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = {
-                    val old = scale
-                    val newScale = (old / 1.25f).coerceIn(0.2f, 4.5f)
-                    if (viewportSize.width > 0) {
-                        val c = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
-                        pan = c - (c - pan) * (newScale / old)
-                    }
-                    scale = newScale
-                }) { Text("−") }
-                TextButton(onClick = fitToViewport) { Text("Fit") }
-                TextButton(onClick = {
-                    val old = scale
-                    val newScale = (old * 1.25f).coerceIn(0.2f, 4.5f)
-                    if (viewportSize.width > 0) {
-                        val c = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
-                        pan = c - (c - pan) * (newScale / old)
-                    }
-                    scale = newScale
-                }) { Text("+") }
+                TextButton(
+                    onClick = {
+                        val old = scale
+                        val newScale = (old / 1.25f).coerceIn(0.15f, 4.5f)
+                        if (viewportSize.width > 0) {
+                            val c = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+                            pan = c - (c - pan) * (newScale / old)
+                        }
+                        scale = newScale
+                    },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier.defaultMinSize(minWidth = 32.dp, minHeight = 32.dp)
+                ) { Text("−") }
+                TextButton(
+                    onClick = fitToViewport,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier.defaultMinSize(minWidth = 36.dp, minHeight = 32.dp)
+                ) { Text("Fit") }
+                TextButton(
+                    onClick = {
+                        val old = scale
+                        val newScale = (old * 1.25f).coerceIn(0.15f, 4.5f)
+                        if (viewportSize.width > 0) {
+                            val c = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+                            pan = c - (c - pan) * (newScale / old)
+                        }
+                        scale = newScale
+                    },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier.defaultMinSize(minWidth = 32.dp, minHeight = 32.dp)
+                ) { Text("+") }
                 if (currentRoomIndex != null) {
-                    IconButton(onClick = {
-                        onSelectRoom(currentRoomIndex)
-                        centerOnRoom(currentRoomIndex)
-                    }) {
+                    IconButton(
+                        onClick = {
+                            onSelectRoom(currentRoomIndex)
+                            centerOnRoom(currentRoomIndex)
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
                         Icon(Icons.Default.Place, contentDescription = "Center on current room")
                     }
                 }
-                IconButton(onClick = { showSearch = !showSearch }) {
+                IconButton(
+                    onClick = { showSearch = !showSearch },
+                    modifier = Modifier.size(34.dp)
+                ) {
                     Icon(
                         imageVector = if (showSearch) Icons.Default.Close else Icons.Default.Search,
                         contentDescription = "Search rooms and notes"
@@ -551,9 +583,14 @@ fun GueMapExplorerPane(
                     TextButton(onClick = { showEditMapInfo = true }) {
                         Text("Map Info", style = MaterialTheme.typography.labelSmall)
                     }
+                    if (onSaveAsClicked != null) {
+                        TextButton(onClick = onSaveAsClicked) {
+                            Text("Save As", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                 }
                 val toolHint = when (editTool) {
-                    GueMapEditTool.SELECT -> "Tap a room to inspect or long-press & drag to reposition."
+                    GueMapEditTool.SELECT -> "Tap any node to edit name & notes, or long-press & drag to move."
                     GueMapEditTool.MOVE -> "Drag any room or bend node to snap it to the grid."
                     GueMapEditTool.ADD_ROOM -> "Tap anywhere on the grid to place a new room."
                     GueMapEditTool.LINK -> {
@@ -628,6 +665,7 @@ fun GueMapExplorerPane(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .clipToBounds()
                 .background(MaterialTheme.colorScheme.surfaceContainerLowest)
         ) {
             val wPx = with(density) { maxWidth.toPx() }.roundToInt()
@@ -774,10 +812,22 @@ fun GueMapExplorerPane(
                                             }
                                         }
                                     }
-                                    GueMapEditTool.SELECT, GueMapEditTool.MOVE -> onSelectRoom(hit)
+                                    GueMapEditTool.SELECT -> {
+                                        onSelectRoom(hit)
+                                        if (hit != null) {
+                                            editingRoomIdx = hit
+                                        }
+                                    }
+                                    GueMapEditTool.MOVE -> onSelectRoom(hit)
                                 }
                             } else {
                                 onSelectRoom(hit)
+                                val hitRoom = hit?.let { doc.rooms.getOrNull(it) }
+                                inspectingRoomIdx = if (hit != null && hitRoom != null && (!hitRoom.isCorner || hitRoom.note.isNotBlank())) {
+                                    hit
+                                } else {
+                                    null
+                                }
                             }
                         },
                         modifier = Modifier.fillMaxSize()
@@ -1062,6 +1112,16 @@ fun GueMapExplorerPane(
                         null
                     )
                 },
+                onDeleteRoom = {
+                    editingRoomIdx = null
+                    val hasLinks = doc.edges.any { it.room1 == idx || (!it.hasNoTarget && it.room2 == idx) }
+                    if (hasLinks && !room.isCorner) {
+                        pendingDeleteConfirmIdx = idx
+                    } else {
+                        val deleted = GueMapEditor.deleteRoom(doc, idx, currentRoomIndex, visitedRooms)
+                        onMutateDocument?.invoke(deleted.document, null, deleted.currentRoomIndex, deleted.visitedRooms)
+                    }
+                },
                 onDismiss = { editingRoomIdx = null }
             )
         } else {
@@ -1127,6 +1187,51 @@ fun GueMapExplorerPane(
                 }
             }
         )
+    }
+
+    inspectingRoomIdx?.let { inspectIdx ->
+        val room = doc.rooms.getOrNull(inspectIdx)
+        if (room != null) {
+            val exits = remember(doc, inspectIdx, visibleRoomSet) {
+                GueMapPathfinder.outgoingExits(doc, inspectIdx, allowedRooms = visibleRoomSet)
+            }
+            val popupRoute = remember(doc, currentRoomIndex, inspectIdx, visibleRoomSet) {
+                if (!room.isCorner && currentRoomIndex != null && currentRoomIndex != inspectIdx) {
+                    GueMapPathfinder.findShortestPath(
+                        doc = doc,
+                        startRoom = currentRoomIndex,
+                        endRoom = inspectIdx,
+                        allowedRooms = visibleRoomSet
+                    )
+                } else {
+                    emptyList()
+                }
+            }
+            GueMapRoomDetailsDialog(
+                doc = doc,
+                roomIndex = inspectIdx,
+                room = room,
+                isCurrentLocation = inspectIdx == currentRoomIndex,
+                isVisited = inspectIdx in visitedRooms || inspectIdx == currentRoomIndex,
+                hasSessionTracking = currentRoomIndex != null || visitedRooms.isNotEmpty(),
+                exits = exits,
+                plannedRoute = popupRoute,
+                autoWalkActive = autoWalkActive,
+                canStepFromHere = currentRoomIndex == null || currentRoomIndex == inspectIdx,
+                onStepCommand = onStepCommand,
+                onAutoWalkRoute = onAutoWalkRoute,
+                onCancelAutoWalk = onCancelAutoWalk,
+                onSetCurrentRoom = onSetCurrentRoom?.let { setCur -> { setCur(inspectIdx) } },
+                onInspectTargetRoom = { nextIdx ->
+                    inspectingRoomIdx = nextIdx
+                    onSelectRoom(nextIdx)
+                    centerOnRoom(nextIdx)
+                },
+                onDismiss = { inspectingRoomIdx = null }
+            )
+        } else {
+            inspectingRoomIdx = null
+        }
     }
 }
 
@@ -1226,6 +1331,7 @@ private fun GueMapCanvasView(
 
     Canvas(
         modifier = modifier
+            .clipToBounds()
             .pointerInput(cellWPx, cellHPx) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -1646,6 +1752,8 @@ fun InGameGueMapPanel(
     autoFollowEnabled: Boolean,
     showFullMap: Boolean = false,
     editMode: Boolean = false,
+    isProtectedOriginal: Boolean = false,
+    hasUnsavedChanges: Boolean = false,
     autoMapEnabled: Boolean = false,
     canUndoEdit: Boolean = false,
     autoWalkActive: Boolean,
@@ -1658,6 +1766,8 @@ fun InGameGueMapPanel(
     onToggleEditMode: (() -> Unit)? = null,
     onToggleAutoMap: (() -> Unit)? = null,
     onUndoEdit: (() -> Unit)? = null,
+    onSaveAsClicked: (() -> Unit)? = null,
+    onDiscardUnsavedClicked: (() -> Unit)? = null,
     onMutateDocument: ((newDoc: GueMapDocument, nextSelectedRoom: Int?, nextCurrentRoom: Int?, nextVisitedRooms: Set<Int>?) -> Unit)? = null,
     defaultNewRoomTitle: String? = null,
     onSelectRoom: (Int?) -> Unit,
@@ -1672,18 +1782,22 @@ fun InGameGueMapPanel(
 ) {
     var showMapMenu by remember { mutableStateOf(false) }
 
-    Column(modifier = modifier.background(MaterialTheme.colorScheme.surface)) {
+    Column(modifier = modifier.clipToBounds().background(MaterialTheme.colorScheme.surface)) {
         // Panel header bar: Map selector + Visited/Full + Follow + Edit + Expand + Close
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Box(modifier = Modifier.weight(1f)) {
-                TextButton(onClick = { showMapMenu = true }) {
+            Box(modifier = Modifier.weight(0.95f)) {
+                TextButton(
+                    onClick = { showMapMenu = true },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Text(
                         text = activeMapFile?.nameWithoutExtension ?: "Select .gmp Map",
                         maxLines = 1,
@@ -1723,9 +1837,19 @@ fun InGameGueMapPanel(
                             }
                         )
                     }
+                    if (onSaveAsClicked != null && activeDoc != null) {
+                        DropdownMenuItem(
+                            text = { Text("Save As…") },
+                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                            onClick = {
+                                showMapMenu = false
+                                onSaveAsClicked()
+                            }
+                        )
+                    }
                     if (onExportGmpClicked != null && activeDoc != null) {
                         DropdownMenuItem(
-                            text = { Text("Export / Save .gmp…") },
+                            text = { Text("Export .gmp…") },
                             leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
                             onClick = {
                                 showMapMenu = false
@@ -1745,7 +1869,9 @@ fun InGameGueMapPanel(
             }
 
             Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .weight(1.55f, fill = false)
+                    .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -1781,13 +1907,20 @@ fun InGameGueMapPanel(
                 }
 
                 if (onToggleExpandOrDialog != null) {
-                    TextButton(onClick = onToggleExpandOrDialog) {
+                    TextButton(
+                        onClick = onToggleExpandOrDialog,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        modifier = Modifier.defaultMinSize(minWidth = 36.dp, minHeight = 32.dp)
+                    ) {
                         Text(expandLabel, style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
 
-            IconButton(onClick = onClose) {
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.size(36.dp)
+            ) {
                 Icon(Icons.Default.Close, contentDescription = "Close map")
             }
         }
@@ -1901,6 +2034,95 @@ fun InGameGueMapPanel(
             }
         }
 
+        // Protect downloaded/external originals while offering Save As / Discard on edits
+        if (activeDoc != null && isProtectedOriginal && (hasUnsavedChanges || editMode)) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = if (hasUnsavedChanges) {
+                    MaterialTheme.colorScheme.tertiaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHighest
+                }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = if (hasUnsavedChanges) {
+                            "Unsaved edits — downloaded original stays untouched"
+                        } else {
+                            "Downloaded original protected — edits require Save As"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (hasUnsavedChanges) {
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (hasUnsavedChanges && onDiscardUnsavedClicked != null) {
+                        Text(
+                            text = "Discard",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.clickable(onClick = onDiscardUnsavedClicked)
+                        )
+                    }
+                    if (onSaveAsClicked != null) {
+                        Text(
+                            text = "Save As",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable(onClick = onSaveAsClicked)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Clear indicator when Auto-Follow is paused so map freeze isn't silent
+        if (activeDoc != null && !autoFollowEnabled && !autoMapEnabled) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleAutoFollow),
+                color = MaterialTheme.colorScheme.secondaryContainer
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Auto-follow paused — map won't move as you play",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Resume",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+
         when {
             loadError != null -> {
                 Box(
@@ -1977,6 +2199,7 @@ fun InGameGueMapPanel(
                     canUndoEdit = canUndoEdit,
                     onToggleAutoMap = onToggleAutoMap,
                     onUndoEdit = onUndoEdit,
+                    onSaveAsClicked = onSaveAsClicked,
                     onMutateDocument = onMutateDocument,
                     defaultNewRoomTitle = defaultNewRoomTitle,
                     modifier = Modifier

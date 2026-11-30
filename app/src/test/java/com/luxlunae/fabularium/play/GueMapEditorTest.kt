@@ -604,4 +604,129 @@ class GueMapEditorTest {
         assertEquals(slots, decodedSlots)
         assertEquals("quick_save.glksave", GueMapSaveSlotsJson.normalizeSaveKey("/data/user/0/app/QUICK_SAVE.glksave"))
     }
+
+    @Test
+    fun multiLineGueMapTitlesAndConstantG0Safety_followCleanlyAndGateWritability() {
+        val doc = GueMapDocument(
+            name = "Zork Multi-Line Map",
+            rooms = listOf(
+                GueMapRoom(col = 5, row = 10, name = "West of House\n(Mailbox)"),
+                GueMapRoom(col = 10, row = 10, name = "Kitchen\n(Window)"),
+                GueMapRoom(col = 10, row = 5, name = "Attic\n(Rope, Knife)")
+            ),
+            edges = listOf(
+                GueMapEdge(room1 = 0, room2 = 1, end1 = GueRoomCorner.E, end2 = GueRoomCorner.W),
+                GueMapEdge(room1 = 1, room2 = 2, end1 = GueRoomCorner.UP, end2 = GueRoomCorner.DOWN)
+            )
+        )
+
+        // Short multi-line room name ("Attic", 5 chars) and long multi-line title both match line 1 as exact
+        val westMatch = GueMapAutoFollowEngine.matchRoomFromStatus(doc, listOf("West of House   Score: 0   Moves: 1"))
+        assertNotNull(westMatch)
+        assertEquals(0, westMatch!!.roomIndex)
+        assertTrue(westMatch.isExact)
+
+        val atticMatch = GueMapAutoFollowEngine.matchRoomFromStatus(doc, listOf("Attic   Score: 10   Moves: 5"))
+        assertNotNull(atticMatch)
+        assertEquals(2, atticMatch!!.roomIndex)
+        assertTrue(atticMatch.isExact)
+
+        // Even when a Z5 story's Global 0 holds a non-room constant ("z:15"), status change still advances the map
+        val constantG0 = GlkMapperTelemetry(
+            capabilities = GlkMapperTelemetry.CAP_ROOM_ID or GlkMapperTelemetry.CAP_ROOM_NAME,
+            roomId = 15,
+            roomKey = "z:15",
+            roomName = "Adventurer"
+        )
+        val decision = GueMapAutoFollowEngine.evaluateTurn(
+            doc = doc,
+            currentRoomIndex = 1,
+            command = "u",
+            transcriptDelta = "Attic\nThis is the attic.",
+            statusLines = listOf("Attic   Score: 10   Moves: 6"),
+            telemetry = constantG0,
+            roomKeyToIndex = mapOf("z:15" to 0),
+            previousRoomKey = "z:15"
+        )
+        assertTrue(decision is GueMapAutoFollowEngine.FollowDecision.Moved)
+        assertEquals(2, (decision as GueMapAutoFollowEngine.FollowDecision.Moved).newRoomIndex)
+
+        val decisionNoPrevKey = GueMapAutoFollowEngine.evaluateTurn(
+            doc = doc,
+            currentRoomIndex = 1,
+            command = "u",
+            transcriptDelta = "Attic\nThis is the attic.",
+            statusLines = listOf("Attic   Score: 10   Moves: 6"),
+            telemetry = constantG0,
+            roomKeyToIndex = mapOf("z:15" to 0),
+            previousRoomKey = ""
+        )
+        assertTrue(decisionNoPrevKey is GueMapAutoFollowEngine.FollowDecision.Moved)
+        assertEquals(2, (decisionNoPrevKey as GueMapAutoFollowEngine.FollowDecision.Moved).newRoomIndex)
+
+        // Writability helper gates edit mode cleanly
+        assertFalse(GueMapSessionStore.isMapFileEditable(null))
+        val tmp = Files.createTempDirectory("gmp_writable_test").toFile()
+        try {
+            val writable = File(tmp, "custom.gmp").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            assertTrue(GueMapSessionStore.isMapFileEditable(writable))
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun saveAsForDownloadedMap_writesCopyToMapsDirWithoutModifyingOriginal() {
+        val tmpRoot = Files.createTempDirectory("gmp_save_as_test").toFile()
+        try {
+            val docsDir = File(tmpRoot, "docs/Zork_Trilogy").apply { mkdirs() }
+            val mapsDir = File(tmpRoot, "maps").apply { mkdirs() }
+            val originalFile = File(docsDir, "Zork1_House.gmp")
+            val originalDoc = GueMapDocument(
+                name = "Zork I",
+                rooms = listOf(GueMapRoom(col = 5, row = 5, name = "West of House", note = "Mailbox")),
+                edges = emptyList()
+            )
+            val persistedOriginal = GueMapSessionStore.saveMapDocument(originalFile, originalDoc)
+            val originalBytes = originalFile.readBytes()
+
+            // Downloaded maps in docs/ are protected originals; files in maps/ are custom-owned
+            assertFalse(GueMapSessionStore.isMapFileInsideMapsDirs(originalFile, listOf(mapsDir)))
+
+            val editedDoc = GueMapEditor.updateRoomMetadata(
+                doc = persistedOriginal,
+                roomIndex = 0,
+                name = "West of House",
+                note = "Mailbox with leaflet",
+                hasBorder = true
+            )
+            val suggestedName = GueMapSessionStore.suggestSaveAsFileName(originalFile, editedDoc, "Zork I")
+            assertEquals("Zork1_House_custom.gmp", suggestedName)
+
+            val (copy1, savedDoc1) = GueMapSessionStore.writeUniqueMapFileInDir(
+                targetDir = mapsDir,
+                requestedName = suggestedName,
+                mapTitle = "Zork I (Custom)",
+                initialDoc = editedDoc
+            )
+            assertEquals("Zork1_House_custom.gmp", copy1.name)
+            assertTrue(GueMapSessionStore.isMapFileInsideMapsDirs(copy1, listOf(mapsDir)))
+            assertEquals("Zork I (Custom)", savedDoc1.name)
+            assertEquals("Mailbox with leaflet", savedDoc1.rooms[0].note)
+
+            // Saving again with same suggested name creates a unique file instead of clobbering
+            val (copy2, _) = GueMapSessionStore.writeUniqueMapFileInDir(
+                targetDir = mapsDir,
+                requestedName = suggestedName,
+                mapTitle = "Zork I (Custom)",
+                initialDoc = editedDoc
+            )
+            assertEquals("Zork1_House_custom_2.gmp", copy2.name)
+
+            // Original downloaded file stays byte-for-byte unchanged
+            assertTrue(originalBytes.contentEquals(originalFile.readBytes()))
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
 }
