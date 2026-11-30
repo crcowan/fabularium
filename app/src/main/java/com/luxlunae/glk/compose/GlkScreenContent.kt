@@ -22,25 +22,34 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -368,16 +377,19 @@ private fun GlkTextBufferPane(
         if (node.backgroundColor != 0) Color(node.backgroundColor) else Color.White
     }
     val linkColor = remember(hyperlinkColorArgb) { Color(hyperlinkColorArgb) }
+    val scrollScope = rememberCoroutineScope()
 
-    val blocks = remember(node.runs, node.clearGeneration, node.revision, baseFontSp, hyperlinkColorArgb) {
-        buildTranscriptBlocks(
-            runs = node.runs,
+    val transcriptState = remember(node.clearGeneration, baseFontSp, hyperlinkColorArgb, node.backgroundColor, model) {
+        IncrementalTranscriptBuilder(
             model = model,
             density = density,
             fallbackBgArgb = node.backgroundColor,
             hyperlinkColor = linkColor,
             baseFontSp = baseFontSp
         )
+    }
+    val blocks = remember(node.runs, node.clearGeneration, node.revision, baseFontSp, hyperlinkColorArgb, node.backgroundColor) {
+        transcriptState.update(node.runs)
     }
 
     val listState = rememberLazyListState()
@@ -388,6 +400,9 @@ private fun GlkTextBufferPane(
     var keepPinnedToBottom by remember(node.clearGeneration) { mutableStateOf(true) }
     var activeAutoScrollCount by remember(node.clearGeneration) { mutableIntStateOf(0) }
     var lastViewportHeight by remember(node.clearGeneration) { mutableIntStateOf(0) }
+    val showJumpToLatest by remember(node.clearGeneration) {
+        derivedStateOf { !keepPinnedToBottom && listState.canScrollForward }
+    }
 
     LaunchedEffect(listState, node.clearGeneration) {
         snapshotFlow {
@@ -421,15 +436,14 @@ private fun GlkTextBufferPane(
     }
 
     LaunchedEffect(node.clearGeneration, node.revision, blocks.size) {
-        if (blocks.isNotEmpty()) {
+        if (keepPinnedToBottom && blocks.isNotEmpty()) {
             activeAutoScrollCount++
             try {
-                keepPinnedToBottom = true
                 withFrameNanos { }
                 val target = latestAnchorIndex
                 listState.animateScrollToItem(target)
                 withFrameNanos { }
-                if (listState.canScrollForward) {
+                if (keepPinnedToBottom && listState.canScrollForward) {
                     listState.scrollToItem(latestAnchorIndex)
                 }
             } finally {
@@ -443,24 +457,31 @@ private fun GlkTextBufferPane(
     val padRight = with(density) { node.padding.rightPx.coerceAtLeast(8).toDp() }
     val padBottom = with(density) { node.padding.bottomPx.coerceAtLeast(6).toDp() }
 
-    SelectionContainer(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(bgColor)
     ) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(start = padLeft, top = padTop, end = padRight, bottom = padBottom)
+        SelectionContainer(
+            modifier = Modifier.fillMaxSize()
         ) {
-            if (!node.hasShownHtml) {
-                // GLK convention: push initial short output cleanly toward bottom until viewport fills
-                item(key = "spacer_${node.clearGeneration}") {
-                    Spacer(modifier = Modifier.height(4.dp))
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = padLeft, top = padTop, end = padRight, bottom = padBottom)
+            ) {
+                if (!node.hasShownHtml) {
+                    // GLK convention: push initial short output cleanly toward bottom until viewport fills
+                    item(key = "spacer_${node.clearGeneration}", contentType = "spacer") {
+                        Spacer(modifier = Modifier.height(4.dp))
+                    }
                 }
-            }
-            items(blocks, key = { "${node.clearGeneration}_${it.id}" }) { block ->
+                items(
+                    items = blocks,
+                    key = { "${node.clearGeneration}_${it.id}" },
+                    contentType = { if (it.inlineImages.isNotEmpty()) "media" else "text" }
+                ) { block ->
                 if (block.hasHorizontalRule) {
                     HorizontalDivider(
                         modifier = Modifier.padding(vertical = 8.dp),
@@ -531,8 +552,28 @@ private fun GlkTextBufferPane(
                     )
                 }
             }
-            item(key = "bottom_anchor_${node.clearGeneration}") {
+            item(key = "bottom_anchor_${node.clearGeneration}", contentType = "anchor") {
                 Spacer(modifier = Modifier.height(2.dp))
+            }
+        }
+        }
+
+        if (showJumpToLatest) {
+            FilledTonalButton(
+                onClick = {
+                    keepPinnedToBottom = true
+                    scrollScope.launch {
+                        listState.animateScrollToItem(latestAnchorIndex)
+                    }
+                },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(12.dp)
+            ) {
+                Icon(Icons.Default.KeyboardArrowDown, contentDescription = null)
+                Spacer(Modifier.width(4.dp))
+                Text("Jump to latest")
             }
         }
     }
@@ -742,8 +783,13 @@ internal object GlkTranscriptChunker {
 
     fun chunkRuns(runs: List<GlkStyledRun>): List<List<GlkStyledRun>> {
         if (runs.isEmpty()) return emptyList()
+        val rawChunks = chunkFragmentsRaw(splitToFragments(runs))
+        return finalizeRawChunks(rawChunks)
+    }
 
-        val fragments = mutableListOf<GlkStyledRun>()
+    internal fun splitToFragments(runs: List<GlkStyledRun>): List<GlkStyledRun> {
+        if (runs.isEmpty()) return emptyList()
+        val fragments = ArrayList<GlkStyledRun>(runs.size)
         for (run in runs) {
             if (run.inlineImageId != null || run.text.isEmpty() || !run.text.contains('\n')) {
                 fragments.add(run)
@@ -766,7 +812,11 @@ internal object GlkTranscriptChunker {
                 start = end
             }
         }
+        return fragments
+    }
 
+    internal fun chunkFragmentsRaw(fragments: List<GlkStyledRun>): List<MutableList<GlkStyledRun>> {
+        if (fragments.isEmpty()) return emptyList()
         val chunks = mutableListOf<MutableList<GlkStyledRun>>()
         var current = mutableListOf<GlkStyledRun>()
         var lineCount = 0
@@ -799,13 +849,16 @@ internal object GlkTranscriptChunker {
             }
         }
         flushCurrent()
+        return chunks
+    }
 
-        if (chunks.size <= 1) return chunks
+    private fun finalizeRawChunks(rawChunks: List<MutableList<GlkStyledRun>>): List<List<GlkStyledRun>> {
+        if (rawChunks.size <= 1) return rawChunks
 
         // Strip 1 trailing '\n' on non-final chunks because each LazyColumn item already
         // renders on its own row below the previous item.
-        return chunks.mapIndexed { idx, chunk ->
-            if (idx < chunks.lastIndex) {
+        return rawChunks.mapIndexed { idx, chunk ->
+            if (idx < rawChunks.lastIndex) {
                 stripOneTrailingNewline(chunk)
             } else {
                 chunk
@@ -813,7 +866,7 @@ internal object GlkTranscriptChunker {
         }.filter { it.isNotEmpty() }
     }
 
-    private fun stripOneTrailingNewline(chunk: MutableList<GlkStyledRun>): List<GlkStyledRun> {
+    internal fun stripOneTrailingNewline(chunk: MutableList<GlkStyledRun>): List<GlkStyledRun> {
         for (i in chunk.indices.reversed()) {
             val r = chunk[i]
             if (r.text.isEmpty() && r.inlineImageId == null) continue
@@ -829,146 +882,296 @@ internal object GlkTranscriptChunker {
         }
         return chunk
     }
+
+    /**
+     * Incrementally chunks append-only [GlkStyledRun] sequences in O(delta) time per turn,
+     * preserving already-finalized chunks while updating only newly appended fragments and the
+     * trailing open chunk.
+     */
+    internal class IncrementalChunker {
+        private var processedRunCount = 0
+        private var tailRawFragments: List<GlkStyledRun> = emptyList()
+        private val finalized = mutableListOf<List<GlkStyledRun>>()
+
+        fun advance(runs: List<GlkStyledRun>): Pair<Int, List<List<GlkStyledRun>>> {
+            if (runs.isEmpty()) {
+                val hadData = processedRunCount > 0 || finalized.isNotEmpty() || tailRawFragments.isNotEmpty()
+                processedRunCount = 0
+                tailRawFragments = emptyList()
+                finalized.clear()
+                return (if (hadData) 0 else 0) to emptyList()
+            }
+
+            if (runs.size < processedRunCount) {
+                processedRunCount = 0
+                tailRawFragments = emptyList()
+                finalized.clear()
+            }
+
+            val firstNewIndex = processedRunCount
+            if (firstNewIndex == runs.size && (finalized.isNotEmpty() || tailRawFragments.isNotEmpty())) {
+                return finalized.size to if (tailRawFragments.isEmpty()) finalized.toList() else (finalized + listOf(tailRawFragments))
+            }
+
+            val previousFinalizedCount = finalized.size
+            val newRuns = runs.subList(firstNewIndex, runs.size)
+            val newFragments = splitToFragments(newRuns)
+            processedRunCount = runs.size
+
+            if (newFragments.isEmpty()) {
+                return previousFinalizedCount to if (tailRawFragments.isEmpty()) finalized.toList() else (finalized + listOf(tailRawFragments))
+            }
+
+            val combined = ArrayList<GlkStyledRun>(tailRawFragments.size + newFragments.size).apply {
+                addAll(tailRawFragments)
+                addAll(newFragments)
+            }
+            val rawChunks = chunkFragmentsRaw(combined)
+            if (rawChunks.isEmpty()) {
+                tailRawFragments = emptyList()
+                return previousFinalizedCount to finalized.toList()
+            }
+
+            for (i in 0 until rawChunks.lastIndex) {
+                val stripped = stripOneTrailingNewline(rawChunks[i])
+                if (stripped.isNotEmpty()) {
+                    finalized.add(stripped)
+                }
+            }
+            tailRawFragments = rawChunks.last()
+            val all = ArrayList<List<GlkStyledRun>>(finalized.size + 1).apply {
+                addAll(finalized)
+                add(tailRawFragments)
+            }
+            return previousFinalizedCount to all
+        }
+    }
 }
 
-private fun buildTranscriptBlocks(
-    runs: List<GlkStyledRun>,
+private class IncrementalTranscriptBuilder(
+    private val model: GLKModel?,
+    private val density: androidx.compose.ui.unit.Density,
+    private val fallbackBgArgb: Int,
+    private val hyperlinkColor: Color,
+    private val baseFontSp: Int
+) {
+    private val chunker = GlkTranscriptChunker.IncrementalChunker()
+    private val imageCache = HashMap<String, ImageBitmap>()
+    private val finalizedBlocks = mutableListOf<TranscriptBlock>()
+    private var openTailBlock: TranscriptBlock? = null
+    private var lastRunCount = -1
+    private var lastSnapshot: List<TranscriptBlock> = emptyList()
+
+    fun update(runs: List<GlkStyledRun>): List<TranscriptBlock> {
+        if (runs.isEmpty()) {
+            chunker.advance(emptyList())
+            finalizedBlocks.clear()
+            openTailBlock = null
+            lastRunCount = 0
+            lastSnapshot = emptyList()
+            return emptyList()
+        }
+        if (runs.size < lastRunCount) {
+            finalizedBlocks.clear()
+            openTailBlock = null
+        } else if (runs.size == lastRunCount && lastSnapshot.isNotEmpty()) {
+            return lastSnapshot
+        }
+        lastRunCount = runs.size
+
+        val (prevFinalizedCount, allChunks) = chunker.advance(runs)
+        if (allChunks.isEmpty()) {
+            finalizedBlocks.clear()
+            openTailBlock = null
+            lastSnapshot = emptyList()
+            return emptyList()
+        }
+
+        val newFinalizedCount = allChunks.size - 1
+        for (idx in prevFinalizedCount until newFinalizedCount) {
+            finalizedBlocks.add(
+                buildSingleTranscriptBlock(
+                    chunkIndex = idx,
+                    chunkRuns = allChunks[idx],
+                    model = model,
+                    density = density,
+                    fallbackBgArgb = fallbackBgArgb,
+                    hyperlinkColor = hyperlinkColor,
+                    baseFontSp = baseFontSp,
+                    imageCache = imageCache
+                )
+            )
+        }
+        openTailBlock = buildSingleTranscriptBlock(
+            chunkIndex = newFinalizedCount,
+            chunkRuns = allChunks.last(),
+            model = model,
+            density = density,
+            fallbackBgArgb = fallbackBgArgb,
+            hyperlinkColor = hyperlinkColor,
+            baseFontSp = baseFontSp,
+            imageCache = imageCache
+        )
+
+        val snapshot = ArrayList<TranscriptBlock>(finalizedBlocks.size + 1).apply {
+            addAll(finalizedBlocks)
+            openTailBlock?.let { add(it) }
+        }
+        lastSnapshot = snapshot
+        return snapshot
+    }
+}
+
+private fun buildSingleTranscriptBlock(
+    chunkIndex: Int,
+    chunkRuns: List<GlkStyledRun>,
     model: GLKModel?,
     density: androidx.compose.ui.unit.Density,
     fallbackBgArgb: Int,
     hyperlinkColor: Color,
-    baseFontSp: Int
-): List<TranscriptBlock> {
-    val chunks = GlkTranscriptChunker.chunkRuns(runs)
-    if (chunks.isEmpty()) return emptyList()
+    baseFontSp: Int,
+    imageCache: MutableMap<String, ImageBitmap>
+): TranscriptBlock {
+    val tadsMap = mutableMapOf<String, TadsLinkCommand>()
+    val inlineImages = mutableMapOf<String, InlineTextContent>()
+    var hasHr = false
 
-    return chunks.mapIndexed { chunkIndex, chunkRuns ->
-        val tadsMap = mutableMapOf<String, TadsLinkCommand>()
-        val inlineImages = mutableMapOf<String, InlineTextContent>()
-        var hasHr = false
-
-        val annotated = buildAnnotatedString {
-            var idx = 0
-            for (run in chunkRuns) {
-                if (run.isHorizontalRule) {
-                    hasHr = true
-                }
-                val imgId = run.inlineImageId
-                if (imgId != null && model != null) {
-                    val bmp = runCatching { model.mResourceMgr.getImage(imgId, 0, 0, true)?.bitmap }.getOrNull()
-                    if (bmp != null) {
-                        val inlineKey = "img_${chunkIndex}_$idx"
-                        val wSp = with(density) { bmp.width.coerceAtLeast(16).toSp() }
-                        val hSp = with(density) { bmp.height.coerceAtLeast(16).toSp() }
-                        inlineImages[inlineKey] = InlineTextContent(
-                            Placeholder(
-                                width = wSp,
-                                height = hSp,
-                                placeholderVerticalAlign = PlaceholderVerticalAlign.TextBottom
-                            )
-                        ) {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = null,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                        appendInlineContent(inlineKey, "[image]")
-                        idx++
-                        continue
+    val annotated = buildAnnotatedString {
+        var idx = 0
+        var atLineStart = true
+        var paragraphOpen = false
+        for (run in chunkRuns) {
+            if (run.isHorizontalRule) {
+                hasHr = true
+            }
+            val imgId = run.inlineImageId
+            if (imgId != null && model != null) {
+                val cachedBitmap = imageCache[imgId] ?: runCatching {
+                    model.mResourceMgr.getImage(imgId, 0, 0, true)?.bitmap?.asImageBitmap()
+                }.getOrNull()?.also { imageCache[imgId] = it }
+                if (cachedBitmap != null) {
+                    val inlineKey = "img_${chunkIndex}_$idx"
+                    val wSp = with(density) { cachedBitmap.width.coerceAtLeast(16).toSp() }
+                    val hSp = with(density) { cachedBitmap.height.coerceAtLeast(16).toSp() }
+                    inlineImages[inlineKey] = InlineTextContent(
+                        Placeholder(
+                            width = wSp,
+                            height = hSp,
+                            placeholderVerticalAlign = PlaceholderVerticalAlign.TextBottom
+                        )
+                    ) {
+                        Image(
+                            bitmap = cachedBitmap,
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
-                }
-
-                val textContent = run.text
-                if (textContent.isEmpty()) {
+                    appendInlineContent(inlineKey, "[image]")
+                    atLineStart = false
                     idx++
                     continue
                 }
+            }
 
-                val effectiveBgArgb = if (run.backgroundColor != 0) run.backgroundColor else fallbackBgArgb
-                val rawFg = if (run.textColor != 0) {
-                    run.textColor
-                } else {
-                    contrastSafeFallbackInk(effectiveBgArgb)
-                }
-                val rawBg = when {
-                    run.backgroundColor != 0 -> run.backgroundColor
-                    run.isReverse -> if (fallbackBgArgb != 0) fallbackBgArgb else AndroidColor.WHITE
-                    else -> 0
-                }
-                val fgColor = if (run.isReverse && rawBg != 0) Color(rawBg) else Color(rawFg)
-                val bgColor = when {
-                    run.isReverse -> Color(rawFg)
-                    rawBg != 0 -> Color(rawBg)
-                    else -> Color.Unspecified
-                }
+            val textContent = run.text
+            if (textContent.isEmpty()) {
+                idx++
+                continue
+            }
 
-                val isLink = run.hyperlinkValue != null || run.tadsLink != null
-                val fontSize = if (run.textSizePx > 0f) {
-                    with(density) { run.textSizePx.toSp() }
-                } else {
-                    baseFontSp.sp
-                }
+            val effectiveBgArgb = if (run.backgroundColor != 0) run.backgroundColor else fallbackBgArgb
+            val rawFg = if (run.textColor != 0) {
+                run.textColor
+            } else {
+                contrastSafeFallbackInk(effectiveBgArgb)
+            }
+            val rawBg = when {
+                run.backgroundColor != 0 -> run.backgroundColor
+                run.isReverse -> if (fallbackBgArgb != 0) fallbackBgArgb else AndroidColor.WHITE
+                else -> 0
+            }
+            val fgColor = if (run.isReverse && rawBg != 0) Color(rawBg) else Color(rawFg)
+            val bgColor = when {
+                run.isReverse -> Color(rawFg)
+                rawBg != 0 -> Color(rawBg)
+                else -> Color.Unspecified
+            }
 
-                val align = when (run.alignment) {
-                    GlkTextAlignment.CENTER -> TextAlign.Center
-                    GlkTextAlignment.OPPOSITE -> TextAlign.End
-                    GlkTextAlignment.NORMAL -> TextAlign.Start
-                }
-                val hasParagraphStyle = run.alignment != GlkTextAlignment.NORMAL ||
-                    run.firstLineMarginPx != 0 ||
-                    run.restLineMarginPx != 0
+            val isLink = run.hyperlinkValue != null || run.tadsLink != null
+            val fontSize = if (run.textSizePx > 0f) {
+                with(density) { run.textSizePx.toSp() }
+            } else {
+                baseFontSp.sp
+            }
 
-                if (hasParagraphStyle) {
-                    val firstSp = with(density) { (run.firstLineMarginPx + run.restLineMarginPx).coerceAtLeast(0).toSp() }
-                    val restSp = with(density) { run.restLineMarginPx.coerceAtLeast(0).toSp() }
-                    pushStyle(
-                        ParagraphStyle(
-                            textAlign = align,
-                            textIndent = TextIndent(firstLine = firstSp, restLine = restSp)
-                        )
-                    )
-                }
+            val align = when (run.alignment) {
+                GlkTextAlignment.CENTER -> TextAlign.Center
+                GlkTextAlignment.OPPOSITE -> TextAlign.End
+                GlkTextAlignment.NORMAL -> TextAlign.Start
+            }
+            val needsParagraphStyle = run.alignment != GlkTextAlignment.NORMAL ||
+                run.firstLineMarginPx != 0 ||
+                run.restLineMarginPx != 0
 
-                run.hyperlinkValue?.let { v ->
-                    pushStringAnnotation(TAG_GLK_LINK, v.toString())
-                }
-                run.tadsLink?.let { cmd ->
-                    val key = "${chunkIndex}_$idx"
-                    tadsMap[key] = cmd
-                    pushStringAnnotation(TAG_TADS_LINK, key)
-                }
-
+            if (atLineStart && needsParagraphStyle) {
+                val firstSp = with(density) { (run.firstLineMarginPx + run.restLineMarginPx).coerceAtLeast(0).toSp() }
+                val restSp = with(density) { run.restLineMarginPx.coerceAtLeast(0).toSp() }
                 pushStyle(
-                    SpanStyle(
-                        color = if (isLink) hyperlinkColor else fgColor,
-                        background = bgColor,
-                        fontSize = fontSize,
-                        fontFamily = if (run.isMonospace) FontFamily.Monospace else FontFamily.Serif,
-                        fontWeight = if (run.isBold) FontWeight.Bold else FontWeight.Normal,
-                        fontStyle = if (run.isItalic) FontStyle.Italic else FontStyle.Normal,
-                        textDecoration = if (isLink) TextDecoration.Underline else null
+                    ParagraphStyle(
+                        textAlign = align,
+                        textIndent = TextIndent(firstLine = firstSp, restLine = restSp)
                     )
                 )
-                append(textContent)
-                pop()
-
-                if (run.tadsLink != null) pop()
-                if (run.hyperlinkValue != null) pop()
-                if (hasParagraphStyle) pop()
-                idx++
+                paragraphOpen = true
             }
-        }
 
-        TranscriptBlock(
-            id = "blk_$chunkIndex",
-            annotatedText = annotated,
-            tadsLinks = tadsMap,
-            inlineImages = inlineImages,
-            hasHorizontalRule = hasHr
-        )
+            run.hyperlinkValue?.let { v ->
+                pushStringAnnotation(TAG_GLK_LINK, v.toString())
+            }
+            run.tadsLink?.let { cmd ->
+                val key = "${chunkIndex}_$idx"
+                tadsMap[key] = cmd
+                pushStringAnnotation(TAG_TADS_LINK, key)
+            }
+
+            pushStyle(
+                SpanStyle(
+                    color = if (isLink) hyperlinkColor else fgColor,
+                    background = bgColor,
+                    fontSize = fontSize,
+                    fontFamily = if (run.isMonospace) FontFamily.Monospace else FontFamily.Serif,
+                    fontWeight = if (run.isBold) FontWeight.Bold else FontWeight.Normal,
+                    fontStyle = if (run.isItalic) FontStyle.Italic else FontStyle.Normal,
+                    textDecoration = if (isLink) TextDecoration.Underline else null
+                )
+            )
+            append(textContent)
+            pop()
+
+            if (run.tadsLink != null) pop()
+            if (run.hyperlinkValue != null) pop()
+
+            val endsLine = textContent.endsWith('\n')
+            if (endsLine && paragraphOpen) {
+                pop()
+                paragraphOpen = false
+            }
+            atLineStart = endsLine
+            idx++
+        }
+        if (paragraphOpen) {
+            pop()
+        }
     }
+
+    return TranscriptBlock(
+        id = "blk_$chunkIndex",
+        annotatedText = annotated,
+        tadsLinks = tadsMap,
+        inlineImages = inlineImages,
+        hasHorizontalRule = hasHr
+    )
 }
 
 private fun contrastSafeFallbackInk(

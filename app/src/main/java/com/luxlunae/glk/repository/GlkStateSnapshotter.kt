@@ -124,29 +124,52 @@ internal class GlkStateSnapshotter {
             activeInput != GlkInputRequest.None -> GlkSessionStatus.WaitingForInput
             else -> GlkSessionStatus.Running
         }
+        val nextGameName = model.mGameName ?: previousState.gameName
+        val nextGamePath = model.mGamePath ?: previousState.gamePath
+        val nextGameFormat = model.mGameFormat ?: previousState.gameFormat
+        val nextIfid = model.mIFID ?: previousState.ifid
+        val nextBgColor = resolveEffectiveScreenBg(model, rootNode, previousState.screenBackgroundColor)
+        val nextFocusedWindowId = model.mWinFocusID
+        val immutableWindows = windowsById.toMap()
+        val nextTelemetry = GlkMapperTelemetry(
+            capabilities = model.mTelemetryCaps,
+            restartEpoch = model.mTelemetryRestartEpoch,
+            restoreEpoch = model.mTelemetryRestoreEpoch,
+            undoEpoch = model.mTelemetryUndoEpoch,
+            roomId = model.mTelemetryRoomId,
+            roomKey = model.mTelemetryRoomKey,
+            roomName = model.mTelemetryRoomName,
+            exitsHint = model.mTelemetryExitsHint
+        )
+
+        if (status == previousState.status &&
+            nextGameName == previousState.gameName &&
+            nextGamePath == previousState.gamePath &&
+            nextGameFormat == previousState.gameFormat &&
+            nextIfid == previousState.ifid &&
+            nextBgColor == previousState.screenBackgroundColor &&
+            nextFocusedWindowId == previousState.focusedWindowId &&
+            rootNode == previousState.rootWindow &&
+            immutableWindows == previousState.windowsById &&
+            activeInput == previousState.activeInput &&
+            nextTelemetry == previousState.mapperTelemetry
+        ) {
+            return previousState
+        }
 
         stateVersionCounter++
         return previousState.copy(
             status = status,
-            gameName = model.mGameName ?: previousState.gameName,
-            gamePath = model.mGamePath ?: previousState.gamePath,
-            gameFormat = model.mGameFormat ?: previousState.gameFormat,
-            ifid = model.mIFID ?: previousState.ifid,
-            screenBackgroundColor = resolveEffectiveScreenBg(model, rootNode, previousState.screenBackgroundColor),
-            focusedWindowId = model.mWinFocusID,
+            gameName = nextGameName,
+            gamePath = nextGamePath,
+            gameFormat = nextGameFormat,
+            ifid = nextIfid,
+            screenBackgroundColor = nextBgColor,
+            focusedWindowId = nextFocusedWindowId,
             rootWindow = rootNode,
-            windowsById = windowsById.toMap(),
+            windowsById = immutableWindows,
             activeInput = activeInput,
-            mapperTelemetry = GlkMapperTelemetry(
-                capabilities = model.mTelemetryCaps,
-                restartEpoch = model.mTelemetryRestartEpoch,
-                restoreEpoch = model.mTelemetryRestoreEpoch,
-                undoEpoch = model.mTelemetryUndoEpoch,
-                roomId = model.mTelemetryRoomId,
-                roomKey = model.mTelemetryRoomKey,
-                roomName = model.mTelemetryRoomName,
-                exitsHint = model.mTelemetryExitsHint
-            ),
+            mapperTelemetry = nextTelemetry,
             stateVersion = stateVersionCounter
         )
     }

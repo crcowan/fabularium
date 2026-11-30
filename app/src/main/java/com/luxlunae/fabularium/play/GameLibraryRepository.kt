@@ -19,11 +19,16 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.nio.charset.Charset
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -336,7 +341,6 @@ class GameLibraryRepository(context: Context) {
         _state.update { it.copy(downloadingResourceUrl = resource.url) }
         return try {
             val savedFile = withContext(Dispatchers.IO) {
-                val bytes = fetchUrlBytes(resource.url) ?: return@withContext null
                 val dataDir = FabulariumStorageManager.resolveGameDataDir(appContext, ifid)
                 val docsDir = File(dataDir, "docs")
                 if (!docsDir.exists() && !docsDir.mkdirs()) {
@@ -356,21 +360,33 @@ class GameLibraryRepository(context: Context) {
                     if (!unpackDir.exists() && !unpackDir.mkdirs()) {
                         return@withContext null
                     }
-                    val extracted = FabulariumStorageManager.extractZipSafely(java.io.ByteArrayInputStream(bytes), unpackDir)
-                    val primaryNames = resource.compressedPrimary
-                        .split(',')
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() }
-                    var matched: File? = null
-                    for (wanted in primaryNames) {
-                        matched = extracted.firstOrNull { it.name.equals(wanted, ignoreCase = true) }
-                        if (matched != null) break
+                    val tempZip = File.createTempFile(".dl_", ".zip", docsDir)
+                    try {
+                        if (!downloadUrlToFile(resource.url, tempZip)) {
+                            return@withContext null
+                        }
+                        val extracted = FileInputStream(tempZip).use { fis ->
+                            FabulariumStorageManager.extractZipSafely(fis, unpackDir)
+                        }
+                        val primaryNames = resource.compressedPrimary
+                            .split(',')
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                        var matched: File? = null
+                        for (wanted in primaryNames) {
+                            matched = extracted.firstOrNull { it.name.equals(wanted, ignoreCase = true) }
+                            if (matched != null) break
+                        }
+                        matched ?: extracted.firstOrNull()
+                    } finally {
+                        tempZip.delete()
                     }
-                    matched ?: extracted.firstOrNull()
                 } else {
                     val targetName = safeCachedNameForResource(resource)
                     val outFile = FabulariumStorageManager.ensureChildInsideDir(docsDir, targetName)
-                    outFile.writeBytes(bytes)
+                    if (!downloadUrlToFile(resource.url, outFile)) {
+                        return@withContext null
+                    }
                     outFile
                 }
             }
@@ -619,6 +635,7 @@ class GameLibraryRepository(context: Context) {
         } catch (_: Exception) {
             null
         }
+        val parentDocCache = HashMap<String, LocalGameDocsScanner.ParentDirSnapshot>()
         records.mapNotNull { rec ->
             val ifid = rec.ifids?.firstOrNull()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val dataDirs = FabulariumStorageManager.listExistingGameDataDirs(gameDataRoot, ifid)
@@ -648,7 +665,7 @@ class GameLibraryRepository(context: Context) {
             val resolvedHeadline = HtmlEntityDecoder.decode(rec.headline ?: "")
             val resolvedGenre = HtmlEntityDecoder.decode(rec.genre ?: "")
             val resolvedSeries = HtmlEntityDecoder.decode(rec.series ?: "")
-            val localDocs = LocalGameDocsScanner.scanForGame(storyPath, resolvedTitle, dataDirs)
+            val localDocs = LocalGameDocsScanner.scanForGame(storyPath, resolvedTitle, dataDirs, parentDocCache)
 
             GameLibraryItem(
                 ifid = ifid,
@@ -676,49 +693,136 @@ class GameLibraryRepository(context: Context) {
     }
 
     private fun fetchTextUrl(urlStr: String): String? {
-        val bytes = fetchUrlBytes(urlStr) ?: return null
-        return bytes.toString(Charsets.UTF_8)
+        val result = fetchUrlBytesWithType(urlStr, maxBytes = 4L * 1024L * 1024L) ?: return null
+        val charset = parseCharsetFromContentType(result.second)
+        return result.first.toString(charset)
     }
 
-    private fun fetchBytesUrl(urlStr: String): ByteArray? = fetchUrlBytes(urlStr)
+    private fun fetchBytesUrl(urlStr: String): ByteArray? =
+        fetchUrlBytesWithType(urlStr, maxBytes = 16L * 1024L * 1024L)?.first
 
-    private fun fetchUrlBytes(urlStr: String): ByteArray? {
+    private fun parseCharsetFromContentType(contentType: String?): Charset {
+        if (contentType.isNullOrBlank()) return Charsets.UTF_8
+        for (part in contentType.split(';')) {
+            val trimmed = part.trim()
+            if (trimmed.startsWith("charset=", ignoreCase = true)) {
+                val rawName = trimmed.substring(8).trim().trim('"', '\'')
+                if (rawName.isNotEmpty()) {
+                    return runCatching { Charset.forName(rawName) }.getOrDefault(Charsets.UTF_8)
+                }
+            }
+        }
+        return Charsets.UTF_8
+    }
+
+    private fun openResolvedConnection(urlStr: String): HttpURLConnection? {
         var curUrl = urlStr
         repeat(6) {
             val base = URL(curUrl)
+            val proto = base.protocol.lowercase(Locale.ROOT)
+            if (proto != "http" && proto != "https") return null
             val conn = (base.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 8000
-                readTimeout = 8000
+                readTimeout = 15000
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "Fabularium/1.5.1 (Android)")
             }
-            try {
-                val code = conn.responseCode
-                if (code == HttpURLConnection.HTTP_MOVED_PERM ||
-                    code == HttpURLConnection.HTTP_MOVED_TEMP ||
-                    code == HttpURLConnection.HTTP_SEE_OTHER ||
-                    code == 307 ||
-                    code == 308
-                ) {
-                    val loc = conn.getHeaderField("Location") ?: return null
-                    curUrl = URL(base, loc).toString()
-                    return@repeat
-                }
-                if (code != HttpURLConnection.HTTP_OK) return null
-                BufferedInputStream(conn.inputStream, 8192).use { input ->
-                    val out = ByteArrayOutputStream()
-                    val buf = ByteArray(8192)
-                    var read = input.read(buf)
-                    while (read != -1) {
-                        out.write(buf, 0, read)
-                        read = input.read(buf)
-                    }
-                    return out.toByteArray()
-                }
-            } finally {
+            val code = runCatching { conn.responseCode }.getOrElse {
                 conn.disconnect()
+                return null
             }
+            if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                code == HttpURLConnection.HTTP_SEE_OTHER ||
+                code == 307 ||
+                code == 308
+            ) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) return null
+                curUrl = URL(base, loc).toString()
+                return@repeat
+            }
+            if (code != HttpURLConnection.HTTP_OK) {
+                conn.disconnect()
+                return null
+            }
+            return conn
         }
         return null
+    }
+
+    private fun fetchUrlBytesWithType(urlStr: String, maxBytes: Long): Pair<ByteArray, String?>? {
+        val conn = openResolvedConnection(urlStr) ?: return null
+        return try {
+            val contentType = conn.contentType
+            BufferedInputStream(conn.inputStream, 8192).use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0L
+                var read = input.read(buf)
+                while (read != -1) {
+                    total += read
+                    if (total > maxBytes) {
+                        throw IOException("Response exceeds maximum allowed size ($maxBytes bytes)")
+                    }
+                    out.write(buf, 0, read)
+                    read = input.read(buf)
+                }
+                out.toByteArray() to contentType
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun downloadUrlToFile(urlStr: String, destFile: File, maxBytes: Long = 256L * 1024L * 1024L): Boolean {
+        val conn = openResolvedConnection(urlStr) ?: return false
+        val parent = destFile.parentFile ?: run {
+            conn.disconnect()
+            return false
+        }
+        val partFile = File.createTempFile(".dlpart_", ".tmp", parent)
+        return try {
+            BufferedInputStream(conn.inputStream, 16384).use { input ->
+                BufferedOutputStream(FileOutputStream(partFile), 16384).use { output ->
+                    val buf = ByteArray(16384)
+                    var total = 0L
+                    var read = input.read(buf)
+                    while (read != -1) {
+                        total += read
+                        if (total > maxBytes) {
+                            throw IOException("Download exceeds maximum allowed size ($maxBytes bytes)")
+                        }
+                        output.write(buf, 0, read)
+                        read = input.read(buf)
+                    }
+                    output.flush()
+                }
+            }
+            if (destFile.exists() && !destFile.delete()) {
+                BufferedOutputStream(FileOutputStream(destFile), 16384).use { output ->
+                    BufferedInputStream(FileInputStream(partFile), 16384).use { input ->
+                        input.copyTo(output, 16384)
+                    }
+                    output.flush()
+                }
+                partFile.delete()
+            } else if (!partFile.renameTo(destFile)) {
+                BufferedOutputStream(FileOutputStream(destFile), 16384).use { output ->
+                    BufferedInputStream(FileInputStream(partFile), 16384).use { input ->
+                        input.copyTo(output, 16384)
+                    }
+                    output.flush()
+                }
+                partFile.delete()
+            }
+            true
+        } catch (e: Exception) {
+            partFile.delete()
+            throw e
+        } finally {
+            conn.disconnect()
+        }
     }
 }

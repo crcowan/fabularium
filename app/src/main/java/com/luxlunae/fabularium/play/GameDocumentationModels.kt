@@ -259,10 +259,26 @@ object LocalGameDocsScanner {
         "story", "game", "part", "infocom", "release", "edition", "masterpieces"
     )
 
-    fun scanForGame(storyFilePath: String, gameTitle: String, gameDataDir: File?): List<LocalGameDoc> =
-        scanForGame(storyFilePath, gameTitle, listOfNotNull(gameDataDir))
+    data class CachedCompanionFile(
+        val file: File,
+        val canonicalPath: String,
+        val relativePath: String,
+        val isDirectSibling: Boolean
+    )
 
-    fun scanForGame(storyFilePath: String, gameTitle: String, gameDataDirs: List<File>): List<LocalGameDoc> {
+    data class ParentDirSnapshot(
+        val files: List<CachedCompanionFile>
+    )
+
+    fun scanForGame(storyFilePath: String, gameTitle: String, gameDataDir: File?): List<LocalGameDoc> =
+        scanForGame(storyFilePath, gameTitle, listOfNotNull(gameDataDir), parentCache = null)
+
+    fun scanForGame(
+        storyFilePath: String,
+        gameTitle: String,
+        gameDataDirs: List<File>,
+        parentCache: MutableMap<String, ParentDirSnapshot>? = null
+    ): List<LocalGameDoc> {
         val seenPaths = mutableSetOf<String>()
         val results = mutableListOf<LocalGameDoc>()
         val tokens = buildMatchTokens(storyFilePath, gameTitle)
@@ -287,41 +303,42 @@ object LocalGameDocsScanner {
             }
         }
 
-        // 2. Companion files and DOCS/ folders alongside the imported story file
+        // 2. Companion files and DOCS/ folders alongside the imported story file (indexed once per folder when parentCache is provided)
         val storyFile = File(storyFilePath)
         val parentDir = storyFile.parentFile
         if (parentDir != null && parentDir.isDirectory) {
-            val siblings = parentDir.listFiles() ?: emptyArray()
-            for (entry in siblings) {
-                if (entry.name.startsWith(".")) continue
-                if (entry.isFile) {
-                    if (entry.canonicalPathOrAbs() == storyFile.canonicalPathOrAbs()) continue
-                    if (entry.name.equals("cover.png", ignoreCase = true)) continue
-                    val ext = entry.extension.lowercase(Locale.ROOT)
-                    if (ext in IGNORED_EXTENSIONS || FabulariumStorageManager.isKnownStoryExtension(ext)) continue
-                    if (ext in DIRECT_COMPANION_EXTENSIONS) {
-                        addCandidate(
-                            baseDir = parentDir,
-                            file = entry,
-                            forceGameSpecific = matchesTokens(entry.nameWithoutExtension, tokens),
-                            tokens = tokens,
-                            seenPaths = seenPaths,
-                            out = results
-                        )
-                    }
-                } else if (entry.isDirectory && isDocSubdirectory(entry.name)) {
-                    collectFromDir(
-                        root = parentDir,
-                        dir = entry,
-                        depth = 0,
-                        maxDepth = 3,
-                        allowedExtensions = SUBDIR_DOC_EXTENSIONS,
-                        forceGameSpecific = false,
-                        tokens = tokens,
-                        seenPaths = seenPaths,
-                        out = results
-                    )
+            val snapshot = if (parentCache != null) {
+                val key = parentDir.canonicalPathOrAbs()
+                parentCache[key] ?: buildParentDirSnapshot(parentDir).also { parentCache[key] = it }
+            } else {
+                buildParentDirSnapshot(parentDir)
+            }
+            val storyCanonical = storyFile.canonicalPathOrAbs()
+            for (item in snapshot.files) {
+                if (item.isDirectSibling && item.canonicalPath == storyCanonical) continue
+                if (!seenPaths.add(item.canonicalPath)) continue
+
+                val isSpecific = matchesTokens(
+                    if (item.isDirectSibling) item.file.nameWithoutExtension else item.relativePath,
+                    tokens
+                )
+                val rawCategory = classifyDocCategory(item.file.name, item.relativePath)
+                val category = if (!isSpecific && rawCategory == GameDocCategory.DOCS) {
+                    GameDocCategory.COLLECTION
+                } else {
+                    rawCategory
                 }
+
+                results.add(
+                    LocalGameDoc(
+                        displayName = item.file.name,
+                        relativePath = item.relativePath,
+                        filePath = item.file.absolutePath,
+                        sizeBytes = item.file.length(),
+                        category = category,
+                        isGameSpecific = isSpecific
+                    )
+                )
             }
         }
 
@@ -330,6 +347,82 @@ object LocalGameDocsScanner {
                 .thenBy { it.category.ordinal }
                 .thenBy { it.relativePath.lowercase(Locale.ROOT) }
         )
+    }
+
+    private fun buildParentDirSnapshot(parentDir: File): ParentDirSnapshot {
+        val collected = mutableListOf<CachedCompanionFile>()
+        val seen = mutableSetOf<String>()
+        val siblings = parentDir.listFiles() ?: emptyArray()
+        for (entry in siblings) {
+            if (entry.name.startsWith(".")) continue
+            if (entry.isFile) {
+                if (entry.name.equals("cover.png", ignoreCase = true)) continue
+                val ext = entry.extension.lowercase(Locale.ROOT)
+                if (ext in IGNORED_EXTENSIONS || FabulariumStorageManager.isKnownStoryExtension(ext)) continue
+                if (ext in DIRECT_COMPANION_EXTENSIONS) {
+                    val canonical = entry.canonicalPathOrAbs()
+                    if (seen.add(canonical)) {
+                        val rel = runCatching { entry.toRelativeString(parentDir).replace('\\', '/') }
+                            .getOrDefault(entry.name)
+                        collected.add(
+                            CachedCompanionFile(
+                                file = entry,
+                                canonicalPath = canonical,
+                                relativePath = rel,
+                                isDirectSibling = true
+                            )
+                        )
+                    }
+                }
+            } else if (entry.isDirectory && isDocSubdirectory(entry.name)) {
+                collectParentSubdir(
+                    root = parentDir,
+                    dir = entry,
+                    depth = 0,
+                    maxDepth = 3,
+                    allowedExtensions = SUBDIR_DOC_EXTENSIONS,
+                    seenPaths = seen,
+                    out = collected
+                )
+            }
+        }
+        return ParentDirSnapshot(collected)
+    }
+
+    private fun collectParentSubdir(
+        root: File,
+        dir: File,
+        depth: Int,
+        maxDepth: Int,
+        allowedExtensions: Set<String>,
+        seenPaths: MutableSet<String>,
+        out: MutableList<CachedCompanionFile>
+    ) {
+        if (depth > maxDepth) return
+        val children = dir.listFiles() ?: return
+        for (child in children) {
+            if (child.name.startsWith(".")) continue
+            if (child.isDirectory) {
+                collectParentSubdir(root, child, depth + 1, maxDepth, allowedExtensions, seenPaths, out)
+            } else if (child.isFile) {
+                val ext = child.extension.lowercase(Locale.ROOT)
+                if (ext in allowedExtensions && !child.name.equals("cover.png", ignoreCase = true)) {
+                    val canonical = child.canonicalPathOrAbs()
+                    if (seenPaths.add(canonical)) {
+                        val rel = runCatching { child.toRelativeString(root).replace('\\', '/') }
+                            .getOrDefault(child.name)
+                        out.add(
+                            CachedCompanionFile(
+                                file = child,
+                                canonicalPath = canonical,
+                                relativePath = rel,
+                                isDirectSibling = false
+                            )
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private fun collectFromDir(

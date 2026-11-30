@@ -485,20 +485,9 @@ fun InAppDocViewerDialog(
 
 @Composable
 private fun TextDocReader(file: File, modifier: Modifier = Modifier) {
-    val content by produceState<String?>(initialValue = null, file.absolutePath) {
+    val content by produceState<List<String>?>(initialValue = null, file.absolutePath) {
         value = withContext(Dispatchers.IO) {
-            runCatching {
-                val maxBytes = 1_500_000L
-                if (file.length() > maxBytes) {
-                    file.inputStream().use { input ->
-                        val buf = ByteArray(maxBytes.toInt())
-                        val read = input.read(buf)
-                        String(buf, 0, read.coerceAtLeast(0), Charsets.UTF_8) + "\n\n[Truncated preview at 1.5 MB]"
-                    }
-                } else {
-                    file.readText(Charsets.UTF_8)
-                }
-            }.getOrElse { "Could not read file: ${it.message}" }
+            readAndChunkTextDoc(file)
         }
     }
 
@@ -507,23 +496,102 @@ private fun TextDocReader(file: File, modifier: Modifier = Modifier) {
             CircularProgressIndicator()
         }
     } else {
+        val chunks = content ?: emptyList()
         SelectionContainer {
-            Text(
-                text = content ?: "",
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                modifier = modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp)
-            )
+            androidx.compose.foundation.lazy.LazyColumn(
+                modifier = modifier,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)
+            ) {
+                items(
+                    count = chunks.size,
+                    key = { it },
+                    contentType = { "doc_chunk" }
+                ) { index ->
+                    Text(
+                        text = chunks[index],
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
         }
     }
+}
+
+private fun readAndChunkTextDoc(file: File): List<String> {
+    return runCatching {
+        val maxBytes = 1_500_000
+        val rawText = file.inputStream().use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16_384)
+            var remaining = maxBytes
+            var truncated = false
+            while (remaining > 0) {
+                val n = input.read(buf, 0, minOf(buf.size, remaining))
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                remaining -= n
+            }
+            if (remaining == 0 && input.read() != -1) {
+                truncated = true
+            }
+            val decoded = out.toString(Charsets.UTF_8.name())
+            if (truncated) "$decoded\n\n[Truncated preview at 1.5 MB]" else decoded
+        }
+        chunkTextDocForLazyColumn(rawText)
+    }.getOrElse { listOf("Could not read file: ${it.message}") }
+}
+
+private fun chunkTextDocForLazyColumn(
+    text: String,
+    maxLinesPerChunk: Int = 40,
+    maxCharsPerChunk: Int = 3_200
+): List<String> {
+    if (text.isEmpty()) return listOf("")
+    val chunks = ArrayList<String>()
+    val sb = StringBuilder()
+    var lineCount = 0
+    var pos = 0
+    val len = text.length
+    while (pos <= len) {
+        val nextNewline = if (pos < len) text.indexOf('\n', pos) else -1
+        val lineEnd = if (nextNewline >= 0) nextNewline else len
+        var lineStart = pos
+        // Split extra-long single lines (e.g. minified blobs) so Compose text layout stays bounded.
+        while (lineEnd - lineStart > maxCharsPerChunk) {
+            if (sb.isNotEmpty()) {
+                chunks.add(sb.toString())
+                sb.setLength(0)
+                lineCount = 0
+            }
+            chunks.add(text.substring(lineStart, lineStart + maxCharsPerChunk))
+            lineStart += maxCharsPerChunk
+        }
+        val sliceLen = lineEnd - lineStart
+        if (sb.isNotEmpty() && (lineCount >= maxLinesPerChunk || sb.length + 1 + sliceLen > maxCharsPerChunk)) {
+            chunks.add(sb.toString())
+            sb.setLength(0)
+            lineCount = 0
+        }
+        if (lineCount > 0) {
+            sb.append('\n')
+        }
+        sb.append(text, lineStart, lineEnd)
+        lineCount++
+        if (nextNewline < 0) break
+        pos = nextNewline + 1
+    }
+    if (sb.isNotEmpty() || chunks.isEmpty()) {
+        chunks.add(sb.toString())
+    }
+    return chunks
 }
 
 @Composable
 private fun ZoomableImageDoc(file: File, modifier: Modifier = Modifier) {
     val image by produceState<ImageBitmap?>(initialValue = null, file.absolutePath) {
         value = withContext(Dispatchers.IO) {
-            runCatching { BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() }.getOrNull()
+            runCatching { decodeSampledImageBitmap(file, maxDimensionPx = 2048) }.getOrNull()
         }
     }
     var scale by remember { mutableFloatStateOf(1f) }
@@ -562,41 +630,99 @@ private fun ZoomableImageDoc(file: File, modifier: Modifier = Modifier) {
     }
 }
 
+private fun decodeSampledImageBitmap(file: File, maxDimensionPx: Int = 2048): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        return BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+    }
+    var sampleSize = 1
+    while (maxOf(bounds.outWidth / sampleSize, bounds.outHeight / sampleSize) > maxDimensionPx) {
+        sampleSize *= 2
+    }
+    val opts = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+    }
+    return BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
+}
+
+private class SynchronizedPdfHandle(
+    private val pfd: ParcelFileDescriptor,
+    private val renderer: PdfRenderer
+) {
+    private val lock = Any()
+
+    @Volatile
+    private var closed = false
+
+    val pageCount: Int
+        get() = synchronized(lock) {
+            if (closed) 0 else renderer.pageCount
+        }
+
+    fun <T> usePage(index: Int, block: (PdfRenderer.Page) -> T): T? = synchronized(lock) {
+        if (closed || renderer.pageCount <= 0) return null
+        val clamped = index.coerceIn(0, renderer.pageCount - 1)
+        renderer.openPage(clamped).use(block)
+    }
+
+    fun close() {
+        synchronized(lock) {
+            if (closed) return
+            closed = true
+            runCatching { renderer.close() }
+            runCatching { pfd.close() }
+        }
+    }
+}
+
 @Composable
 private fun InAppPdfPageViewer(file: File, modifier: Modifier = Modifier) {
     var pageIndex by remember(file.absolutePath) { mutableIntStateOf(0) }
     var pageCount by remember(file.absolutePath) { mutableIntStateOf(0) }
     var renderedBitmap by remember(file.absolutePath) { mutableStateOf<ImageBitmap?>(null) }
     var errorMsg by remember(file.absolutePath) { mutableStateOf<String?>(null) }
+    var rendererState by remember(file.absolutePath) { mutableStateOf<SynchronizedPdfHandle?>(null) }
 
-    val rendererState = remember(file.absolutePath) {
-        runCatching {
-            val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-            val renderer = PdfRenderer(pfd)
-            pfd to renderer
-        }.getOrNull()
+    androidx.compose.runtime.LaunchedEffect(file.absolutePath) {
+        var pendingClose: SynchronizedPdfHandle? = null
+        try {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                    try {
+                        SynchronizedPdfHandle(pfd, PdfRenderer(pfd)).also { pendingClose = it }
+                    } catch (t: Throwable) {
+                        runCatching { pfd.close() }
+                        throw t
+                    }
+                }.getOrNull()
+            }
+            pendingClose = null
+            if (loaded != null) {
+                rendererState = loaded
+                pageCount = loaded.pageCount
+            } else {
+                errorMsg = "Could not open PDF document."
+            }
+        } finally {
+            pendingClose?.close()
+        }
     }
 
     DisposableEffect(rendererState) {
-        if (rendererState != null) {
-            pageCount = rendererState.second.pageCount
-        } else {
-            errorMsg = "Could not open PDF document."
-        }
+        val handle = rendererState
         onDispose {
-            runCatching { rendererState?.second?.close() }
-            runCatching { rendererState?.first?.close() }
+            handle?.close()
         }
     }
 
     androidx.compose.runtime.LaunchedEffect(rendererState, pageIndex) {
-        val pair = rendererState ?: return@LaunchedEffect
-        val renderer = pair.second
-        if (renderer.pageCount <= 0) return@LaunchedEffect
-        val clamped = pageIndex.coerceIn(0, renderer.pageCount - 1)
+        val handle = rendererState ?: return@LaunchedEffect
+        if (handle.pageCount <= 0) return@LaunchedEffect
         renderedBitmap = withContext(Dispatchers.IO) {
             runCatching {
-                renderer.openPage(clamped).use { page ->
+                handle.usePage(pageIndex) { page ->
                     val maxW = 1440f
                     val scale = (maxW / page.width.coerceAtLeast(1)).coerceIn(1f, 3f)
                     val w = (page.width * scale).toInt().coerceAtLeast(1)

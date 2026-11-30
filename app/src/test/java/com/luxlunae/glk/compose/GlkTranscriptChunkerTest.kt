@@ -76,4 +76,31 @@ class GlkTranscriptChunkerTest {
         }
         assertEquals("\n\nWelcome to Jinxter\n\nOn the bus\n>", reconstructed)
     }
+
+    @Test
+    fun incrementalChunker_matchesBatchChunkRunsAcrossTurnByTurnAppends() {
+        val runs = listOf(
+            GlkStyledRun(text = "West of House\n", styleId = GLKConstants.style_Subheader, textColor = defaultBlack, isBold = true),
+            GlkStyledRun(text = "You are standing in an ", textColor = defaultBlack),
+            GlkStyledRun(text = "open field", textColor = defaultBlack, isBold = true),
+            GlkStyledRun(text = " west of a white house.\n\n", textColor = defaultBlack),
+            GlkStyledRun(text = "> open mailbox\n", styleId = GLKConstants.style_Input, textColor = defaultBlack),
+            GlkStyledRun(text = "Opening the small mailbox reveals:\n  A leaflet.\n\n", textColor = defaultBlack),
+            GlkStyledRun(text = "> read leaflet\n", styleId = GLKConstants.style_Input, textColor = defaultBlack),
+            GlkStyledRun(text = "\"WELCOME TO ZORK!\"\n", textColor = defaultBlack),
+            GlkStyledRun(text = ">", textColor = defaultBlack)
+        )
+
+        val expected = GlkTranscriptChunker.chunkRuns(runs)
+        val incremental = GlkTranscriptChunker.IncrementalChunker()
+        val progressive = mutableListOf<GlkStyledRun>()
+        var lastChunks: List<List<GlkStyledRun>> = emptyList()
+
+        for (run in runs) {
+            progressive.add(run)
+            lastChunks = incremental.advance(progressive).second
+        }
+
+        assertEquals(expected, lastChunks)
+    }
 }

@@ -764,14 +764,27 @@ public class IFictionRecord {
 
     public static void saveCoverToDisk(@NonNull Context c, @NonNull byte[] b,
                                        int offset, int length, @NonNull String ifid) throws IOException {
-        // save the complete bitmap to disk
-        Bitmap bmp = BitmapFactory.decodeByteArray(b, offset, length);
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(b, offset, length, bounds);
+
+        BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+        int maxDim = 1024;
+        int sampleSize = 1;
+        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            while (bounds.outWidth / sampleSize > maxDim || bounds.outHeight / sampleSize > maxDim) {
+                sampleSize *= 2;
+            }
+        }
+        decodeOpts.inSampleSize = sampleSize;
+
+        Bitmap bmp = BitmapFactory.decodeByteArray(b, offset, length, decodeOpts);
         if (bmp != null) {
             try {
                 File coverDir = FabulariumStorageManager.resolveGameDataDir(c, ifid);
                 File coverFile = new File(coverDir, "cover.png");
                 try (FileOutputStream out = new FileOutputStream(coverFile)) {
-                    bmp.compress(Bitmap.CompressFormat.PNG, 100, out); // bmp is your Bitmap instance
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, out);
                 }
             } finally {
                 bmp.recycle();

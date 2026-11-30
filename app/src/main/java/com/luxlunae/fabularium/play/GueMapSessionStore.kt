@@ -315,6 +315,36 @@ object GueMapSessionStore {
     private const val STATE_FILE = "map_state.json"
     private const val SAVES_FILE = "map_saves.json"
     private const val MAX_SAVE_SLOTS = 64
+    private const val MAX_CACHED_MAP_DOCS = 32
+
+    private data class CachedParsedMap(
+        val lastModifiedMs: Long,
+        val sizeBytes: Long,
+        val document: GueMapDocument
+    )
+
+    private val parsedMapCache = object : LinkedHashMap<String, CachedParsedMap>(MAX_CACHED_MAP_DOCS, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedParsedMap>?): Boolean {
+            return size > MAX_CACHED_MAP_DOCS
+        }
+    }
+
+    private fun readMapCached(file: File): GueMapDocument? {
+        val path = file.absolutePath
+        val mtime = file.lastModified()
+        val len = file.length()
+        synchronized(parsedMapCache) {
+            val cached = parsedMapCache[path]
+            if (cached != null && cached.lastModifiedMs == mtime && cached.sizeBytes == len) {
+                return cached.document
+            }
+        }
+        val decoded = runCatching { file.inputStream().use { GueMapCodec.read(it) } }.getOrNull() ?: return null
+        synchronized(parsedMapCache) {
+            parsedMapCache[path] = CachedParsedMap(mtime, len, decoded)
+        }
+        return decoded
+    }
 
     fun resolveMapsDir(context: Context, ifid: String, createIfMissing: Boolean = false): File? {
         val safeIfid = ifid.trim()
@@ -438,7 +468,7 @@ object GueMapSessionStore {
             if (excludePath != null && item.filePath == excludePath) continue
             val file = File(item.filePath)
             if (!file.isFile) continue
-            val doc = runCatching { file.inputStream().use { GueMapCodec.read(it) } }.getOrNull() ?: continue
+            val doc = readMapCached(file) ?: continue
             val match = GueMapAutoFollowEngine.matchRoomFromStatus(doc, signals) ?: continue
             val candidate = MatchedGmpMap(
                 mapDocInfo = item,
@@ -644,6 +674,9 @@ object GueMapSessionStore {
         } else if (!tmp.renameTo(file)) {
             file.writeBytes(bytes)
             tmp.delete()
+        }
+        synchronized(parsedMapCache) {
+            parsedMapCache[file.absolutePath] = CachedParsedMap(file.lastModified(), file.length(), normalized)
         }
         return normalized
     }

@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -129,7 +130,7 @@ private val QUICK_CHAR_KEYS = listOf(
 fun GlkInputDock(
     sessionStatus: GlkSessionStatus,
     activeInput: GlkInputRequest,
-    commandDraft: TextFieldValue,
+    commandDraftState: State<TextFieldValue>,
     onCommandDraftChange: (TextFieldValue) -> Unit,
     quickChips: List<QuickCommandChip>,
     commandHistory: List<String>,
@@ -188,7 +189,7 @@ fun GlkInputDock(
                     isLineReady = lineDockPair.second,
                     shouldKeepFocus = userActivatedLineInput,
                     onUserActivated = { userActivatedLineInput = true },
-                    draft = commandDraft,
+                    draftState = commandDraftState,
                     onDraftChange = onCommandDraftChange,
                     quickChips = quickChips,
                     commandHistory = commandHistory,
@@ -220,7 +221,7 @@ private fun LineInputDockContent(
     isLineReady: Boolean,
     shouldKeepFocus: Boolean,
     onUserActivated: () -> Unit,
-    draft: TextFieldValue,
+    draftState: State<TextFieldValue>,
     onDraftChange: (TextFieldValue) -> Unit,
     quickChips: List<QuickCommandChip>,
     commandHistory: List<String>,
@@ -230,6 +231,7 @@ private fun LineInputDockContent(
     onCycleHistoryNext: () -> Unit,
     onCustomizeChipsClick: () -> Unit
 ) {
+    val draft by draftState
     var showHistoryMenu by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
 

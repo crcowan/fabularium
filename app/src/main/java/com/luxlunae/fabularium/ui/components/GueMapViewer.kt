@@ -73,13 +73,16 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.PointMode
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -87,6 +90,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -761,12 +765,15 @@ fun GueMapExplorerPane(
                         editTool = editTool,
                         onSelectRoom = onSelectRoom,
                         onMoveRoomCommitted = { roomIdx, newCol, newRow ->
-                            onMutateDocument?.invoke(
-                                GueMapEditor.moveRoom(doc, roomIdx, newCol, newRow),
-                                roomIdx,
-                                null,
-                                null
-                            )
+                            val existing = doc.rooms.getOrNull(roomIdx)
+                            if (existing != null && (existing.col != newCol || existing.row != newRow)) {
+                                onMutateDocument?.invoke(
+                                    GueMapEditor.moveRoom(doc, roomIdx, newCol, newRow),
+                                    roomIdx,
+                                    null,
+                                    null
+                                )
+                            }
                         },
                         onTransform = { centroid, deltaPan, zoomChange ->
                             val old = scale
@@ -1329,6 +1336,116 @@ private fun GueMapCanvasView(
         plannedRoute.map { it.fromRoom to it.toRoom }.toSet()
     }
 
+    val worldRoomBounds = remember(renderDoc, cellWPx, cellHPx) {
+        renderDoc.rooms.map { room -> GueMapGeom.roomBoundsPx(room, cellWPx, cellHPx) }
+    }
+
+    data class CachedEdgeGeom(
+        val edgeIndex: Int,
+        val edge: com.luxlunae.fabularium.play.GueMapEdge,
+        val startWorld: Offset,
+        val endWorld: Offset,
+        val dirUnit: Offset,
+        val dir1Label: String?,
+        val dir2Label: String?
+    )
+
+    val worldEdges = remember(renderDoc, cellWPx, cellHPx) {
+        renderDoc.edges.mapIndexedNotNull { edgeIdx, edge ->
+            val pts = GueMapGeom.edgeEndpointsPx(renderDoc, edge, cellWPx, cellHPx) ?: return@mapIndexedNotNull null
+            CachedEdgeGeom(
+                edgeIndex = edgeIdx,
+                edge = edge,
+                startWorld = pts.first,
+                endWorld = pts.second,
+                dirUnit = (pts.second - pts.first).normalized(),
+                dir1Label = edge.specialDirection1?.displayLabel?.take(1)?.lowercase(Locale.ROOT),
+                dir2Label = if (!edge.hasNoTarget) edge.specialDirection2?.displayLabel?.take(1)?.lowercase(Locale.ROOT) else null
+            )
+        }
+    }
+
+    // Measure room titles & small exit glyphs once per (doc, dimensions, palette) at canonical scale 1.0f
+    // and scale via GPU Canvas transform during pan/zoom to avoid per-frame Skia layout work.
+    val normalRoomLayouts = remember(renderDoc, cellWPx, cellHPx, labelTextColor) {
+        val style = TextStyle(
+            color = labelTextColor,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            lineHeight = 11.sp
+        )
+        renderDoc.rooms.mapIndexed { idx, room ->
+            if (room.isCorner || room.name.isBlank()) {
+                null
+            } else {
+                val rect = worldRoomBounds[idx]
+                val maxW = (rect.width - 8f).roundToInt().coerceAtLeast(1)
+                val maxH = (rect.height - 8f).roundToInt().coerceAtLeast(1)
+                textMeasurer.measure(
+                    text = room.name.trim(),
+                    style = style,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    constraints = Constraints(maxWidth = maxW, maxHeight = maxH)
+                )
+            }
+        }
+    }
+
+    val currentRoomBoldLayout = remember(renderDoc, currentRoomIndex, cellWPx, cellHPx, labelTextColor) {
+        val idx = currentRoomIndex
+        val room = if (idx != null) renderDoc.rooms.getOrNull(idx) else null
+        if (idx == null || room == null || room.isCorner || room.name.isBlank()) {
+            null
+        } else {
+            val rect = worldRoomBounds[idx]
+            val maxW = (rect.width - 8f).roundToInt().coerceAtLeast(1)
+            val maxH = (rect.height - 8f).roundToInt().coerceAtLeast(1)
+            textMeasurer.measure(
+                text = room.name.trim(),
+                style = TextStyle(
+                    color = labelTextColor,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    lineHeight = 11.sp
+                ),
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                constraints = Constraints(maxWidth = maxW, maxHeight = maxH)
+            )
+        }
+    }
+
+    val edgeGlyphLayouts = remember(worldEdges, subLabelColor) {
+        val style = TextStyle(
+            color = subLabelColor,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        val map = HashMap<String, TextLayoutResult>(16)
+        fun cacheGlyph(g: String?) {
+            if (g != null && !map.containsKey(g)) {
+                map[g] = textMeasurer.measure(text = g, style = style, maxLines = 1)
+            }
+        }
+        cacheGlyph("?")
+        for (eg in worldEdges) {
+            cacheGlyph(eg.dir1Label)
+            cacheGlyph(eg.dir2Label)
+        }
+        map
+    }
+
+    val quantizedScale = (scale * 4f).roundToInt()
+    val dashEffect = remember(quantizedScale) {
+        val qScale = (quantizedScale / 4f).coerceAtLeast(0.25f)
+        PathEffect.dashPathEffect(floatArrayOf(6f * qScale, 5f * qScale), 0f)
+    }
+    val arrowPath = remember { Path() }
+    val gridPointsBuffer = remember { ArrayList<Offset>(256) }
+
     Canvas(
         modifier = modifier
             .clipToBounds()
@@ -1429,8 +1546,10 @@ private fun GueMapCanvasView(
                             val r = latestDoc.rooms.getOrNull(currentDrag)
                             if (r != null) {
                                 val worldCenter = (ch.position - latestPan) / latestScale + dragStartWorldOffset
-                                dragCol = (worldCenter.x / cellWPx - r.widthGrid / 2f).roundToInt()
-                                dragRow = (worldCenter.y / cellHPx + r.heightGrid / 2f).roundToInt()
+                                val nextCol = (worldCenter.x / cellWPx - r.widthGrid / 2f).roundToInt()
+                                val nextRow = (worldCenter.y / cellHPx + r.heightGrid / 2f).roundToInt()
+                                if (nextCol != dragCol) dragCol = nextCol
+                                if (nextRow != dragRow) dragRow = nextRow
                             }
                             ch.consume()
                         } else if (movedPastSlop) {
@@ -1468,12 +1587,22 @@ private fun GueMapCanvasView(
                 val endRow = kotlin.math.ceil((size.height - pan.y) / stepY).toInt()
                 val gridDotColor = colorScheme.outlineVariant.copy(alpha = if (editMode) 0.55f else 0.4f)
                 if ((endCol - startCol) * (endRow - startRow) <= 3500) {
+                    gridPointsBuffer.clear()
                     for (c in startCol..endCol) {
                         val sx = c * stepX + pan.x
                         for (r in startRow..endRow) {
                             val sy = r * stepY + pan.y
-                            drawCircle(color = gridDotColor, radius = 1.2f, center = Offset(sx, sy))
+                            gridPointsBuffer.add(Offset(sx, sy))
                         }
+                    }
+                    if (gridPointsBuffer.isNotEmpty()) {
+                        drawPoints(
+                            points = gridPointsBuffer,
+                            pointMode = PointMode.Points,
+                            color = gridDotColor,
+                            strokeWidth = 2.4f,
+                            cap = StrokeCap.Round
+                        )
                     }
                 }
             }
@@ -1481,25 +1610,20 @@ private fun GueMapCanvasView(
 
         // 2. Edges & exit decorations
         val strokePx = (1.6f * scale).coerceIn(1f, 3.5f)
-        val dashEffect = PathEffect.dashPathEffect(floatArrayOf(6f * scale, 5f * scale), 0f)
-        val dirTextStyle = TextStyle(
-            color = subLabelColor,
-            fontSize = (9.5f * scale).coerceIn(7f, 14f).sp,
-            fontWeight = FontWeight.SemiBold
-        )
+        val glyphScale = ((9.5f * scale).coerceIn(7f, 14f) / 9.5f).coerceAtMost(scale * 1.25f)
 
-        renderDoc.edges.forEachIndexed { edgeIdx, edge ->
-            if (visibleEdges != null && edgeIdx !in visibleEdges) return@forEachIndexed
-            val pts = GueMapGeom.edgeEndpointsPx(renderDoc, edge, cellWPx, cellHPx) ?: return@forEachIndexed
-            val s = toScreen(pts.first)
-            val e = toScreen(pts.second)
+        for (eg in worldEdges) {
+            if (visibleEdges != null && eg.edgeIndex !in visibleEdges) continue
+            val edge = eg.edge
+            val s = toScreen(eg.startWorld)
+            val e = toScreen(eg.endWorld)
 
             // Skip off-screen edges cleanly
             val minX = min(s.x, e.x)
             val maxX = kotlin.math.max(s.x, e.x)
             val minY = min(s.y, e.y)
             val maxY = kotlin.math.max(s.y, e.y)
-            if (maxX < -40f || minX > size.width + 40f || maxY < -40f || minY > size.height + 40f) return@forEachIndexed
+            if (maxX < -40f || minX > size.width + 40f || maxY < -40f || minY > size.height + 40f) continue
 
             val isRouteEdge = !edge.hasNoTarget &&
                 ((edge.room1 to edge.room2) in routeStepPairs || (edge.room2 to edge.room1) in routeStepPairs)
@@ -1516,34 +1640,35 @@ private fun GueMapCanvasView(
             )
 
             if (edge.isOneWay) {
-                drawArrowHead(s, e, lineColor, lineStroke, sizePx = (7f * scale).coerceIn(4f, 13f))
+                drawArrowHead(s, e, lineColor, lineStroke, sizePx = (7f * scale).coerceIn(4f, 13f), reusablePath = arrowPath)
             } else if (edge.isNoExit) {
                 drawBlockedTick(s, e, lineColor, lineStroke, halfLen = (5f * scale).coerceIn(3f, 10f))
             } else if (edge.isUnexplored && scale >= 0.45f) {
-                drawCenteredLabel(textMeasurer, "?", e, dirTextStyle)
+                edgeGlyphLayouts["?"]?.let { drawCachedGlyph(it, e, glyphScale) }
             }
 
             if (scale >= 0.55f) {
-                edge.specialDirection1?.let { sd ->
-                    val labelPos = s + (e - s).normalized() * (8f * scale)
-                    drawCenteredLabel(textMeasurer, sd.displayLabel.take(1).lowercase(Locale.ROOT), labelPos, dirTextStyle)
+                eg.dir1Label?.let { lbl ->
+                    edgeGlyphLayouts[lbl]?.let { layout ->
+                        drawCachedGlyph(layout, s + eg.dirUnit * (8f * scale), glyphScale)
+                    }
                 }
-                if (!edge.hasNoTarget) {
-                    edge.specialDirection2?.let { sd ->
-                        val labelPos = e + (s - e).normalized() * (8f * scale)
-                        drawCenteredLabel(textMeasurer, sd.displayLabel.take(1).lowercase(Locale.ROOT), labelPos, dirTextStyle)
+                eg.dir2Label?.let { lbl ->
+                    edgeGlyphLayouts[lbl]?.let { layout ->
+                        drawCachedGlyph(layout, e - eg.dirUnit * (8f * scale), glyphScale)
                     }
                 }
             }
         }
 
         // 3. Rooms & corners
-        val fontSizeSp = (10f * scale).coerceIn(6.5f, 15f).sp
         val roomStroke = (1.6f * scale).coerceIn(1f, 3.2f)
+        val cornerRad = CornerRadius(4f * scale, 4f * scale)
+        val roomTitleScale = ((10f * scale).coerceIn(6.5f, 15f) / 10f).coerceAtMost(scale)
 
         renderDoc.rooms.forEachIndexed { idx, room ->
             if (visibleRooms != null && idx !in visibleRooms) return@forEachIndexed
-            val worldRect = GueMapGeom.roomBoundsPx(room, cellWPx, cellHPx)
+            val worldRect = worldRoomBounds[idx]
             val topLeft = toScreen(worldRect.topLeft)
             val rectSize = Size(worldRect.width * scale, worldRect.height * scale)
 
@@ -1597,7 +1722,6 @@ private fun GueMapCanvasView(
                 isInRoute -> roomStroke * 1.6f
                 else -> roomStroke
             }
-            val cornerRad = CornerRadius(4f * scale, 4f * scale)
 
             drawRoundRect(
                 color = fillColor,
@@ -1638,30 +1762,26 @@ private fun GueMapCanvasView(
                 )
             }
 
-            // Room title
+            // Room title rendered from pre-measured layout
             if (scale >= 0.42f && room.name.isNotBlank()) {
-                val padPx = (4f * scale).coerceIn(2f, 8f)
-                val maxW = (rectSize.width - padPx * 2f).roundToInt().coerceAtLeast(1)
-                val maxH = (rectSize.height - padPx * 2f).roundToInt().coerceAtLeast(1)
-                val layout = textMeasurer.measure(
-                    text = room.name.trim(),
-                    style = TextStyle(
-                        color = labelTextColor,
-                        fontSize = fontSizeSp,
-                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                        textAlign = TextAlign.Center,
-                        lineHeight = fontSizeSp * 1.1f
-                    ),
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    constraints = androidx.compose.ui.unit.Constraints(maxWidth = maxW, maxHeight = maxH)
-                )
-                val tx = topLeft.x + (rectSize.width - layout.size.width) / 2f
-                val ty = topLeft.y + (rectSize.height - layout.size.height) / 2f
-                drawText(
-                    textLayoutResult = layout,
-                    topLeft = Offset(tx, ty)
-                )
+                val layout = if (isCurrent && currentRoomBoldLayout != null) {
+                    currentRoomBoldLayout
+                } else {
+                    normalRoomLayouts[idx]
+                }
+                if (layout != null) {
+                    val centerX = topLeft.x + rectSize.width / 2f
+                    val centerY = topLeft.y + rectSize.height / 2f
+                    withTransform({
+                        translate(left = centerX, top = centerY)
+                        scale(scaleX = roomTitleScale, scaleY = roomTitleScale, pivot = Offset.Zero)
+                    }) {
+                        drawText(
+                            textLayoutResult = layout,
+                            topLeft = Offset(-layout.size.width / 2f, -layout.size.height / 2f)
+                        )
+                    }
+                }
             }
         }
     }
@@ -1672,7 +1792,8 @@ private fun DrawScope.drawArrowHead(
     end: Offset,
     color: Color,
     strokeWidth: Float,
-    sizePx: Float
+    sizePx: Float,
+    reusablePath: Path
 ) {
     val angle = atan2((end.y - start.y).toDouble(), (end.x - start.x).toDouble())
     val wing = Math.toRadians(150.0)
@@ -1684,12 +1805,11 @@ private fun DrawScope.drawArrowHead(
         end.x + (sizePx * cos(angle - wing)).toFloat(),
         end.y + (sizePx * sin(angle - wing)).toFloat()
     )
-    val path = Path().apply {
-        moveTo(p1.x, p1.y)
-        lineTo(end.x, end.y)
-        lineTo(p2.x, p2.y)
-    }
-    drawPath(path, color = color, style = Stroke(width = strokeWidth, cap = StrokeCap.Round))
+    reusablePath.reset()
+    reusablePath.moveTo(p1.x, p1.y)
+    reusablePath.lineTo(end.x, end.y)
+    reusablePath.lineTo(p2.x, p2.y)
+    drawPath(reusablePath, color = color, style = Stroke(width = strokeWidth, cap = StrokeCap.Round))
 }
 
 private fun DrawScope.drawBlockedTick(
@@ -1713,17 +1833,20 @@ private fun DrawScope.drawBlockedTick(
     )
 }
 
-private fun DrawScope.drawCenteredLabel(
-    measurer: TextMeasurer,
-    text: String,
+private fun DrawScope.drawCachedGlyph(
+    layout: TextLayoutResult,
     center: Offset,
-    style: TextStyle
+    drawScale: Float
 ) {
-    val measured = measurer.measure(text = text, style = style, maxLines = 1)
-    drawText(
-        textLayoutResult = measured,
-        topLeft = Offset(center.x - measured.size.width / 2f, center.y - measured.size.height / 2f)
-    )
+    withTransform({
+        translate(left = center.x, top = center.y)
+        scale(scaleX = drawScale, scaleY = drawScale, pivot = Offset.Zero)
+    }) {
+        drawText(
+            textLayoutResult = layout,
+            topLeft = Offset(-layout.size.width / 2f, -layout.size.height / 2f)
+        )
+    }
 }
 
 private fun Offset.normalized(): Offset {

@@ -729,4 +729,56 @@ class GueMapEditorTest {
             tmpRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun findBestMapMatchForStatus_usesCachedParseAndRefreshesAfterSave() {
+        val tmpRoot = Files.createTempDirectory("gmp_cache_test").toFile()
+        try {
+            val mapFile = File(tmpRoot, "cached_map.gmp")
+            val initialDoc = GueMapDocument(
+                name = "Zork I",
+                rooms = listOf(GueMapRoom(col = 4, row = 4, name = "West of House", note = "Mailbox")),
+                edges = emptyList()
+            )
+            GueMapSessionStore.saveMapDocument(mapFile, initialDoc)
+            val docInfo = LocalGameDoc(
+                filePath = mapFile.absolutePath,
+                displayName = mapFile.name,
+                relativePath = mapFile.name,
+                category = GameDocCategory.MAP,
+                sizeBytes = mapFile.length(),
+                isGameSpecific = true
+            )
+
+            val match1 = GueMapSessionStore.findBestMapMatchForStatus(
+                maps = listOf(docInfo),
+                statusLines = listOf("West of House   Score: 0")
+            )
+            val match2 = GueMapSessionStore.findBestMapMatchForStatus(
+                maps = listOf(docInfo),
+                statusLines = listOf("West of House   Score: 0")
+            )
+            assertNotNull(match1)
+            assertNotNull(match2)
+            assertEquals(0, match1!!.matchedRoomIndex)
+            assertTrue(match1.isExactMatch)
+            assertEquals("Mailbox", match1.document.rooms[0].note)
+            org.junit.Assert.assertSame(match1.document, match2!!.document)
+
+            val updatedDoc = initialDoc.copy(
+                rooms = initialDoc.rooms + GueMapRoom(col = 8, row = 4, name = "Attic", note = "Darkness")
+            )
+            GueMapSessionStore.saveMapDocument(mapFile, updatedDoc)
+            val match3 = GueMapSessionStore.findBestMapMatchForStatus(
+                maps = listOf(docInfo.copy(sizeBytes = mapFile.length())),
+                statusLines = listOf("Attic   Score: 10")
+            )
+            assertNotNull(match3)
+            assertEquals(1, match3!!.matchedRoomIndex)
+            assertTrue(match3.isExactMatch)
+            assertEquals("Darkness", match3.document.rooms[1].note)
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
 }

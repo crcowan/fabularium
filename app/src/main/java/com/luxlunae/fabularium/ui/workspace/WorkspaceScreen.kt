@@ -62,6 +62,15 @@ import java.io.File
 import java.io.FileInputStream
 import java.util.Locale
 
+private data class WorkspaceEntryItem(
+    val file: File,
+    val isDirectory: Boolean,
+    val ext: String,
+    val isEditable: Boolean,
+    val isZip: Boolean,
+    val subtitle: String
+)
+
 private data class WorkspaceShortcut(
     val label: String,
     val subdir: GLKConstants.SUBDIR?
@@ -102,8 +111,9 @@ fun WorkspaceScreen(
                 .getOrElse { FabulariumStorageManager.getDefaultRootDir(context) }
         )
     }
-    var children by remember { mutableStateOf<List<File>>(emptyList()) }
+    var children by remember { mutableStateOf<List<WorkspaceEntryItem>>(emptyList()) }
     var reloadTrigger by remember { mutableIntStateOf(0) }
+    val workspaceScope = rememberCoroutineScope()
     var newFolderPrompt by remember { mutableStateOf(false) }
     var newFilePrompt by remember { mutableStateOf(false) }
     var pendingExportFile by remember { mutableStateOf<File?>(null) }
@@ -129,6 +139,24 @@ fun WorkspaceScreen(
         children = withContext(Dispatchers.IO) {
             (currentDir.listFiles()?.toList() ?: emptyList())
                 .sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase(Locale.ROOT) })
+                .map { file ->
+                    val isDir = file.isDirectory
+                    val isRegularFile = file.isFile
+                    val ext = file.extension.lowercase(Locale.ROOT)
+                    val subtitle = if (isDir) {
+                        "${file.listFiles()?.size ?: 0} items"
+                    } else {
+                        "${file.length()} bytes"
+                    }
+                    WorkspaceEntryItem(
+                        file = file,
+                        isDirectory = isDir,
+                        ext = ext,
+                        isEditable = isRegularFile && EDITABLE_TEXT_EXTENSIONS.contains(ext),
+                        isZip = isRegularFile && ext == "zip",
+                        subtitle = subtitle
+                    )
+                }
         }
     }
 
@@ -145,8 +173,14 @@ fun WorkspaceScreen(
                     selected = selectedShortcut == sc,
                     onClick = {
                         selectedShortcut = sc
-                        runCatching { FabulariumStorageManager.resolveDir(context, sc.subdir) }
-                            .onSuccess { currentDir = it }
+                        workspaceScope.launch {
+                            val resolved = withContext(Dispatchers.IO) {
+                                runCatching { FabulariumStorageManager.resolveDir(context, sc.subdir) }.getOrNull()
+                            }
+                            if (resolved != null && selectedShortcut == sc) {
+                                currentDir = resolved
+                            }
+                        }
                     },
                     label = { Text(sc.label) }
                 )
@@ -212,10 +246,15 @@ fun WorkspaceScreen(
             }
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(children, key = { it.absolutePath }) { item ->
-                    val ext = item.extension.lowercase(Locale.ROOT)
-                    val isEditable = item.isFile && EDITABLE_TEXT_EXTENSIONS.contains(ext)
-                    val isZip = item.isFile && ext == "zip"
+                items(
+                    items = children,
+                    key = { it.file.absolutePath },
+                    contentType = { if (it.isDirectory) "dir" else "file" }
+                ) { entry ->
+                    val item = entry.file
+                    val ext = entry.ext
+                    val isEditable = entry.isEditable
+                    val isZip = entry.isZip
                     ListItem(
                         headlineContent = {
                             Text(
@@ -226,13 +265,7 @@ fun WorkspaceScreen(
                             )
                         },
                         supportingContent = {
-                            Text(
-                                if (item.isDirectory) {
-                                    "${item.listFiles()?.size ?: 0} items"
-                                } else {
-                                    "${item.length()} bytes"
-                                }
-                            )
+                            Text(entry.subtitle)
                         },
                         trailingContent = {
                             Row(verticalAlignment = Alignment.CenterVertically) {

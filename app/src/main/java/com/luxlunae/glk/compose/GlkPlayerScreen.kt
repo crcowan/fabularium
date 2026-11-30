@@ -260,7 +260,7 @@ fun GlkPlayerScreen(
         onDispose { settingsRepo.release() }
     }
 
-    var commandDraft by remember { mutableStateOf(TextFieldValue("")) }
+    val commandDraftState = remember { mutableStateOf(TextFieldValue("")) }
     var lastLineGenSeen by remember { mutableIntStateOf(-1) }
     var commandHistory by remember { mutableStateOf<List<String>>(emptyList()) }
     var historyCursor by remember { mutableIntStateOf(-1) }
@@ -344,10 +344,12 @@ fun GlkPlayerScreen(
     val isProtectedOriginal = remember(activeMapFile, effectiveIfid, mapReloadSeq) {
         activeMapFile != null && !GueMapSessionStore.isUserCustomMapFile(context, effectiveIfid, activeMapFile)
     }
-    val hasUnsavedOriginalEdits = isProtectedOriginal &&
-        loadedDiskDoc != null &&
-        activeMapDoc != null &&
-        activeMapDoc != loadedDiskDoc
+    val hasUnsavedOriginalEdits = remember(isProtectedOriginal, loadedDiskDoc, activeMapDoc) {
+        isProtectedOriginal &&
+            loadedDiskDoc != null &&
+            activeMapDoc != null &&
+            activeMapDoc != loadedDiskDoc
+    }
 
     val saveActiveMapToDisk: (File, GueMapDocument) -> Unit = { file, docToSave ->
         scope.launch(Dispatchers.IO) {
@@ -847,7 +849,7 @@ fun GlkPlayerScreen(
             }
         }
 
-        if (currentMatch == null) {
+        if (currentMatch == null && availableMaps.isNotEmpty()) {
             val otherMatch = withContext(Dispatchers.IO) {
                 GueMapSessionStore.findBestMapMatchForStatus(
                     maps = availableMaps,
@@ -957,7 +959,7 @@ fun GlkPlayerScreen(
         if (submitted) {
             commandHistory = CommandTranscriptInputHelper.recordHistory(commandHistory, rawText)
             historyCursor = -1
-            commandDraft = TextFieldValue("")
+            commandDraftState.value = TextFieldValue("")
             if (activeMapDoc != null &&
                 (followState.autoFollowEnabled || followState.autoMapEnabled || autoWalkQueue.isNotEmpty())
             ) {
@@ -993,7 +995,7 @@ fun GlkPlayerScreen(
 
         if (req.eventGeneration != lastLineGenSeen) {
             lastLineGenSeen = req.eventGeneration
-            commandDraft = TextFieldValue(
+            commandDraftState.value = TextFieldValue(
                 text = req.initialText,
                 selection = TextRange(req.initialText.length)
             )
@@ -1489,11 +1491,13 @@ fun GlkPlayerScreen(
                         },
                         onDiscardUnsavedClicked = if (hasUnsavedOriginalEdits) discardUnsavedMapEdits else null,
                         onMutateDocument = if (activeMapDoc != null) applyMapMutation else null,
-                        defaultNewRoomTitle = GueMapEditor.extractRoomTitle(
-                            statusLines = collectStatusLines(uiState.rootWindow),
-                            deltaRuns = collectRecentBufferRuns(uiState.windowsById),
-                            telemetry = uiState.mapperTelemetry
-                        ),
+                        defaultNewRoomTitle = remember(uiState.stateVersion, uiState.mapperTelemetry) {
+                            GueMapEditor.extractRoomTitle(
+                                statusLines = collectStatusLines(uiState.rootWindow),
+                                deltaRuns = collectRecentBufferRuns(uiState.windowsById),
+                                telemetry = uiState.mapperTelemetry
+                            )
+                        },
                         onSelectRoom = { selectedRoomIndex = it },
                         onSetCurrentRoom = { idx ->
                             autoWalkQueue = emptyList()
@@ -1549,15 +1553,16 @@ fun GlkPlayerScreen(
                             sessionRepository.submitHyperlink(winId, linkVal)
                         },
                         onTadsLinkClick = { winId, tadsCmd ->
+                            val currentText = commandDraftState.value.text
                             if (tadsCmd.noEnter) {
                                 val nextText = if (tadsCmd.append) {
-                                    CommandTranscriptInputHelper.appendWordToDraft(commandDraft.text, tadsCmd.command)
+                                    CommandTranscriptInputHelper.appendWordToDraft(currentText, tadsCmd.command)
                                 } else {
                                     tadsCmd.command
                                 }
-                                commandDraft = TextFieldValue(nextText, selection = TextRange(nextText.length))
+                                commandDraftState.value = TextFieldValue(nextText, selection = TextRange(nextText.length))
                             } else {
-                                val fullCmd = if (tadsCmd.append) commandDraft.text + tadsCmd.command else tadsCmd.command
+                                val fullCmd = if (tadsCmd.append) currentText + tadsCmd.command else tadsCmd.command
                                 submitLineWithWin(fullCmd, 0, winId)
                             }
                         },
@@ -1565,8 +1570,8 @@ fun GlkPlayerScreen(
                             sessionRepository.submitMouseClick(winId, x, y)
                         },
                         onWordTapped = { word ->
-                            val updated = CommandTranscriptInputHelper.appendWordToDraft(commandDraft.text, word)
-                            commandDraft = TextFieldValue(
+                            val updated = CommandTranscriptInputHelper.appendWordToDraft(commandDraftState.value.text, word)
+                            commandDraftState.value = TextFieldValue(
                                 text = updated,
                                 selection = TextRange(updated.length)
                             )
@@ -1586,10 +1591,10 @@ fun GlkPlayerScreen(
                     GlkInputDock(
                         sessionStatus = uiState.status,
                         activeInput = uiState.activeInput,
-                        commandDraft = commandDraft,
+                        commandDraftState = commandDraftState,
                         onCommandDraftChange = {
                             historyCursor = -1
-                            commandDraft = it
+                            commandDraftState.value = it
                         },
                         quickChips = settingsState.quickChips,
                         commandHistory = commandHistory,
@@ -1602,22 +1607,22 @@ fun GlkPlayerScreen(
                         onCycleHistoryPrevious = {
                             if (commandHistory.isNotEmpty()) {
                                 if (historyCursor == -1) {
-                                    draftBeforeHistory = commandDraft.text
+                                    draftBeforeHistory = commandDraftState.value.text
                                 }
                                 val nextIdx = (historyCursor + 1).coerceAtMost(commandHistory.lastIndex)
                                 historyCursor = nextIdx
                                 val text = commandHistory[nextIdx]
-                                commandDraft = TextFieldValue(text, selection = TextRange(text.length))
+                                commandDraftState.value = TextFieldValue(text, selection = TextRange(text.length))
                             }
                         },
                         onCycleHistoryNext = {
                             if (historyCursor > 0) {
                                 historyCursor--
                                 val text = commandHistory[historyCursor]
-                                commandDraft = TextFieldValue(text, selection = TextRange(text.length))
+                                commandDraftState.value = TextFieldValue(text, selection = TextRange(text.length))
                             } else if (historyCursor == 0) {
                                 historyCursor = -1
-                                commandDraft = TextFieldValue(
+                                commandDraftState.value = TextFieldValue(
                                     draftBeforeHistory,
                                     selection = TextRange(draftBeforeHistory.length)
                                 )

@@ -1,6 +1,7 @@
 package com.luxlunae.fabularium.ui.library
 
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -743,6 +744,13 @@ private fun GameDetailContent(
     }
 }
 
+private val COVER_BITMAP_CACHE: LruCache<String, ImageBitmap> =
+    object : LruCache<String, ImageBitmap>(16 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int {
+            return ((value.width * value.height * 4L) / 1024L).toInt().coerceAtLeast(1)
+        }
+    }
+
 @Composable
 private fun StoryCoverArt(
     coverPath: String?,
@@ -751,14 +759,29 @@ private fun StoryCoverArt(
     format: String,
     modifier: Modifier = Modifier
 ) {
-    val bitmap by produceState<ImageBitmap?>(initialValue = null, coverPath, coverLastModified) {
-        value = if (coverPath != null) {
-            withContext(Dispatchers.IO) {
-                runCatching { decodeSampledCover(coverPath, maxDimensionPx = 512)?.asImageBitmap() }.getOrNull()
-            }
-        } else {
-            null
+    val cacheKey = remember(coverPath, coverLastModified) {
+        if (coverPath != null) "$coverPath@$coverLastModified" else null
+    }
+    val initialCached = remember(cacheKey) {
+        if (cacheKey != null) COVER_BITMAP_CACHE.get(cacheKey) else null
+    }
+    val bitmap by produceState<ImageBitmap?>(initialValue = initialCached, cacheKey) {
+        if (cacheKey == null || coverPath == null) {
+            value = null
+            return@produceState
         }
+        val cachedHit = COVER_BITMAP_CACHE.get(cacheKey)
+        if (cachedHit != null) {
+            value = cachedHit
+            return@produceState
+        }
+        val decoded = withContext(Dispatchers.IO) {
+            runCatching { decodeSampledCover(coverPath, maxDimensionPx = 512)?.asImageBitmap() }.getOrNull()
+        }
+        if (decoded != null) {
+            COVER_BITMAP_CACHE.put(cacheKey, decoded)
+        }
+        value = decoded
     }
 
     if (bitmap != null) {

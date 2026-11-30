@@ -143,4 +143,53 @@ class GameDocumentationModelsTest {
         }
         assertTrue(parserRejectedDoctype)
     }
+
+    @Test
+    fun localDocsScanner_reusesParentCacheAcrossSiblingGames() {
+        val sharedDir = tempFolder.newFolder("InfocomShared")
+        val trinity = File(sharedDir, "TRINITY.DAT").apply { writeText("trinity") }
+        val planetfall = File(sharedDir, "PLANETFALL.DAT").apply { writeText("planetfall") }
+        File(sharedDir, "TRINITY_README.TXT").apply { writeText("trinity notes") }
+        val docsDir = File(sharedDir, "DOCS").apply { mkdirs() }
+        File(docsDir, "INFOCOM.PDF").apply { writeText("collection overview") }
+        File(docsDir, "TRINITY_MAP.PDF").apply { writeText("trinity map") }
+        File(docsDir, "PLANETFALL_MAP.PDF").apply { writeText("planetfall map") }
+
+        val parentCache = mutableMapOf<String, LocalGameDocsScanner.ParentDirSnapshot>()
+
+        val foundTrinity = LocalGameDocsScanner.scanForGame(
+            storyFilePath = trinity.absolutePath,
+            gameTitle = "Trinity",
+            gameDataDirs = emptyList(),
+            parentCache = parentCache
+        )
+        assertEquals(1, parentCache.size)
+        assertTrue(foundTrinity.any { it.displayName == "TRINITY_MAP.PDF" && it.isGameSpecific })
+        assertTrue(foundTrinity.any { it.displayName == "TRINITY_README.TXT" && it.isGameSpecific })
+        assertTrue(foundTrinity.any { it.displayName == "INFOCOM.PDF" && !it.isGameSpecific && it.category == GameDocCategory.COLLECTION })
+        assertFalse(foundTrinity.any { it.displayName == "PLANETFALL_MAP.PDF" && it.isGameSpecific })
+
+        // Add another file after parentCache was populated to verify sibling scan uses cached directory snapshot
+        File(docsDir, "PLANETFALL_BONUS.TXT").apply { writeText("added after cache") }
+
+        val foundPlanetfallCached = LocalGameDocsScanner.scanForGame(
+            storyFilePath = planetfall.absolutePath,
+            gameTitle = "Planetfall",
+            gameDataDirs = emptyList(),
+            parentCache = parentCache
+        )
+        assertEquals(1, parentCache.size)
+        assertTrue(foundPlanetfallCached.any { it.displayName == "PLANETFALL_MAP.PDF" && it.isGameSpecific })
+        assertFalse(foundPlanetfallCached.any { it.displayName == "TRINITY_MAP.PDF" && it.isGameSpecific })
+        assertFalse(foundPlanetfallCached.any { it.displayName == "PLANETFALL_BONUS.TXT" })
+
+        // Without cache, newly created file on disk is discovered
+        val foundPlanetfallFresh = LocalGameDocsScanner.scanForGame(
+            storyFilePath = planetfall.absolutePath,
+            gameTitle = "Planetfall",
+            gameDataDirs = emptyList(),
+            parentCache = null
+        )
+        assertTrue(foundPlanetfallFresh.any { it.displayName == "PLANETFALL_BONUS.TXT" && it.isGameSpecific })
+    }
 }
