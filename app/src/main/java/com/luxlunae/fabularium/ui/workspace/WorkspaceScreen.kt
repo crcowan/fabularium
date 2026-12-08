@@ -53,6 +53,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -115,12 +116,18 @@ fun WorkspaceScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val rootDir = remember(context) { FabulariumStorageManager.getDefaultRootDir(context) }
     var selectedShortcut by remember { mutableStateOf(WORKSPACE_SHORTCUTS.first()) }
+    var savedDirPath by rememberSaveable { mutableStateOf("") }
     var currentDir by remember {
         mutableStateOf(
-            runCatching { FabulariumStorageManager.resolveDir(context, GLKConstants.SUBDIR.GAME) }
-                .getOrElse { FabulariumStorageManager.getDefaultRootDir(context) }
+            savedDirPath.takeIf { it.isNotEmpty() }?.let(::File)?.takeIf { it.isDirectory }
+                ?: runCatching { FabulariumStorageManager.resolveDir(context, GLKConstants.SUBDIR.GAME) }
+                    .getOrElse { rootDir }
         )
+    }
+    LaunchedEffect(currentDir) {
+        savedDirPath = currentDir.absolutePath
     }
     var children by remember { mutableStateOf<List<WorkspaceEntryItem>>(emptyList()) }
     var reloadTrigger by remember { mutableIntStateOf(0) }
@@ -129,8 +136,6 @@ fun WorkspaceScreen(
     var newFilePrompt by remember { mutableStateOf(false) }
     var pendingExportFile by remember { mutableStateOf<File?>(null) }
     var confirmDeleteFile by remember { mutableStateOf<File?>(null) }
-
-    val rootDir = remember(context) { FabulariumStorageManager.getDefaultRootDir(context) }
 
     val exportFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*")

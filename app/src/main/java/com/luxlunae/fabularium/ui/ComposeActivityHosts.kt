@@ -1,8 +1,8 @@
 package com.luxlunae.fabularium.ui
 
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -36,7 +36,7 @@ import kotlinx.coroutines.launch
 object ComposeActivityHosts {
 
     @JvmStatic
-    fun attachMainContent(activity: AppCompatActivity) {
+    fun attachMainContent(activity: ComponentActivity) {
         activity.enableEdgeToEdge()
         activity.setContent {
             FabulariumTheme {
@@ -47,7 +47,7 @@ object ComposeActivityHosts {
 
     @OptIn(ExperimentalMaterial3Api::class)
     @JvmStatic
-    fun attachSettingsContent(activity: AppCompatActivity) {
+    fun attachSettingsContent(activity: ComponentActivity) {
         activity.enableEdgeToEdge()
         activity.setContent {
             FabulariumTheme {
@@ -96,9 +96,9 @@ object ComposeActivityHosts {
                 GlkPlayerScreen(
                     model = model,
                     sessionRepository = sessionRepository,
-                    onViewportSizeChanged = { w, h -> activity.onScreenSizeChanged(w, h, 0, 0) },
-                    onSpeakText = { text -> activity.speakText(text) },
-                    onStopTts = { activity.silence() },
+                    onViewportSizeChanged = { w, h -> activity.onScreenSizeChanged(w, h) },
+                    onSpeakText = { text -> model.speakText(text) },
+                    onStopTts = { model.silence() },
                     onConfirmExitGame = { activity.requestForceExitFromCompose() }
                 )
             }

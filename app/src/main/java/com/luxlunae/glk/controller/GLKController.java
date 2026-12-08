@@ -57,7 +57,6 @@ import com.luxlunae.glk.model.stream.window.GLKTextGridM;
 import com.luxlunae.glk.model.stream.window.GLKTextWindowM;
 import com.luxlunae.glk.model.stream.window.GLKWindowM;
 import com.luxlunae.glk.model.style.GLKStyleSpan;
-import com.luxlunae.glk.view.window.GLKScreen;
 
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
@@ -2156,11 +2155,7 @@ public final class GLKController {
         String path;
         m.mSessionRepository.setFilePromptActive(true);
         try {
-            if (m.getFragmentManager() != null) {
-                path = GLKScreen.promptUserForFilePath(m, fmode, fileType);
-            } else {
-                path = m.mSessionRepository.awaitFilePromptBlocking(m, fmode, fileType);
-            }
+            path = m.mSessionRepository.awaitFilePromptBlocking(m, fmode, fileType);
         } catch (InterruptedException e) {
             m.mSessionRepository.cancelFilePrompt();
             if (m.mTerpIsJava) {

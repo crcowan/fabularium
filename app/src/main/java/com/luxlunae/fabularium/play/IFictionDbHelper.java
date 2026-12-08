@@ -27,10 +27,7 @@ import android.database.sqlite.SQLiteOpenHelper;
 import android.provider.BaseColumns;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.fragment.app.Fragment;
-import android.widget.Toast;
 
-import com.luxlunae.fabularium.AsyncProgressFragment;
 import com.luxlunae.fabularium.FabLogger;
 import com.luxlunae.fabularium.storage.FabulariumStorageManager;
 import com.luxlunae.glk.GLKConstants;
@@ -49,7 +46,7 @@ import java.nio.ByteBuffer;
  * Of course we would need to do that in a manner that doesn't cause too much inconvenience for existing
  * users.
  */
-public class IFictionDbHelper extends SQLiteOpenHelper implements AsyncProgressFragment.RefreshDbHelper {
+public class IFictionDbHelper extends SQLiteOpenHelper {
     static final String[] PROJ_SUMMARY = new String[]{
             IFictionEntry._ID,
             IFictionEntry.COLUMN_NAME_ENTRY_ID,
@@ -136,30 +133,13 @@ public class IFictionDbHelper extends SQLiteOpenHelper implements AsyncProgressF
         super(context, DATABASE_NAME, null, DATABASE_VERSION);
     }
 
-    public static void addGameMetaDataManually(@NonNull File file, @Nullable Fragment fr) {
-        if (fr != null) {
-            String name = file.getName();
-            String[] split_path = name.split("\\.");
-
-            final IFictionRecord ifr = new IFictionRecord();
-            ifr.file_path = file.getPath();
-            ifr.title = split_path[0];
-
-            EditIFictionDialogFragment d = new EditIFictionDialogFragment();
-            d.setIFictionRecord(ifr);
-            d.setTargetFragment(fr, 0);
-            d.show(fr.getActivity().getSupportFragmentManager(), "EditMetadata");
-        }
-    }
-
     public static void addGameMetaData(@NonNull Context c, @NonNull File file, @NonNull IFictionDbHelper dbHelper,
-                                       @NonNull ByteBuffer bbTemp, @Nullable Fragment fr) {
-        // if fr is not null, we prompt user for unrecognised formats
+                                       @NonNull ByteBuffer bbTemp) {
         if (file.isDirectory()) {
             File[] children = file.listFiles();
             if (children != null) {
                 for (File child : children) {
-                    addGameMetaData(c, child, dbHelper, bbTemp, fr);
+                    addGameMetaData(c, child, dbHelper, bbTemp);
                 }
             }
         } else {
@@ -238,9 +218,6 @@ public class IFictionDbHelper extends SQLiteOpenHelper implements AsyncProgressF
                             put(ifr, db);
                         }
                         FabLogger.debug("  => Appears to be a valid game - saved metadata back to database!");
-                        if (fr != null && fr.getContext() != null) {
-                            Toast.makeText(fr.getContext(), "Saved metadata (babel says game format is '" + ifr.format + "')", Toast.LENGTH_SHORT).show();
-                        }
                     }
                 } finally {
                     IFictionRecord.stopOps();
@@ -536,7 +513,7 @@ public class IFictionDbHelper extends SQLiteOpenHelper implements AsyncProgressF
 
         // 2) Go through valid game files in the game directory and its sub-folders, and
         // ensure for each that metadata is stored in the database
-        addGameMetaData(c, gameDir, this, ByteBuffer.allocateDirect(2000000), null);
+        addGameMetaData(c, gameDir, this, ByteBuffer.allocateDirect(2000000));
     }
 
     @Override

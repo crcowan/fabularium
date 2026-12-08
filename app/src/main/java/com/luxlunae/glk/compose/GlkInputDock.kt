@@ -1,5 +1,14 @@
 package com.luxlunae.glk.compose
 
+import android.content.res.Configuration
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -7,6 +16,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -18,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -39,7 +50,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -52,23 +62,35 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.PlatformTextInputInterceptor
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PlatformImeOptions
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.luxlunae.fabularium.R
@@ -76,6 +98,7 @@ import com.luxlunae.fabularium.prefs.QuickCommandChip
 import com.luxlunae.glk.GLKConstants
 import com.luxlunae.glk.repository.GlkInputRequest
 import com.luxlunae.glk.repository.GlkSessionStatus
+import kotlinx.coroutines.awaitCancellation
 
 private const val CHAR_SENTINEL = " "
 
@@ -132,6 +155,7 @@ private val QUICK_CHAR_KEYS = listOf(
  * `evtype_LineInput`, customizable quick-action chips & history, and soft/hardware
  * `evtype_CharInput` without breaking menu-driven or press-any-key stories.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun GlkInputDock(
     sessionStatus: GlkSessionStatus,
@@ -141,6 +165,12 @@ fun GlkInputDock(
     quickChips: List<QuickCommandChip>,
     commandHistory: List<String>,
     showHistoryControls: Boolean,
+    useBuiltinKeyboard: Boolean = true,
+    glideTypingEnabled: Boolean = true,
+    vocabContext: StoryVocabularyContext = StoryVocabularyContext(),
+    builtinKeyboardVisible: Boolean = false,
+    onBuiltinKeyboardVisibilityChange: (Boolean) -> Unit = {},
+    onToggleKeyboardMode: (() -> Unit)? = null,
     onSubmitLine: (String, Int) -> Unit,
     onSubmitCharCode: (Int) -> Unit,
     onCycleHistoryPrevious: () -> Unit,
@@ -153,6 +183,19 @@ fun GlkInputDock(
 ) {
     var lastLineRequest by remember { mutableStateOf<GlkInputRequest.Line?>(null) }
     var userActivatedLineInput by remember { mutableStateOf(false) }
+    val config = LocalConfiguration.current
+    val hasHardwareKeyboard =
+        config.keyboard != Configuration.KEYBOARD_NOKEYS &&
+            config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+    val textInputInterceptor = remember(useBuiltinKeyboard) {
+        if (useBuiltinKeyboard) {
+            PlatformTextInputInterceptor { _, _ -> awaitCancellation() }
+        } else {
+            PlatformTextInputInterceptor { request, nextHandler ->
+                nextHandler.startInputMethod(request)
+            }
+        }
+    }
 
     when (activeInput) {
         is GlkInputRequest.Line -> lastLineRequest = activeInput
@@ -190,41 +233,56 @@ fun GlkInputDock(
                 null
             }
         }
-        when {
-            lineDockPair != null -> {
-                LineInputDockContent(
-                    request = lineDockPair.first,
-                    isLineReady = lineDockPair.second,
-                    shouldKeepFocus = userActivatedLineInput,
-                    onUserActivated = { userActivatedLineInput = true },
-                    draftState = commandDraftState,
-                    onDraftChange = onCommandDraftChange,
-                    quickChips = quickChips,
-                    commandHistory = commandHistory,
-                    showHistoryControls = showHistoryControls,
-                    onSubmitLine = onSubmitLine,
-                    onCycleHistoryPrevious = onCycleHistoryPrevious,
-                    onCycleHistoryNext = onCycleHistoryNext,
-                    onCustomizeChipsClick = onCustomizeChipsClick,
-                    isCompactWidth = isCompactWidth,
-                    isCompactHeight = isCompactHeight
-                )
-            }
-            activeInput is GlkInputRequest.Char -> {
-                CharInputDockContent(
-                    onSubmitCharCode = onSubmitCharCode
-                )
-            }
-            else -> {
-                IdleFooterContent(
-                    status = sessionStatus,
-                    onReturnToLibrary = onReturnToLibrary
-                )
+        InterceptPlatformTextInput(interceptor = textInputInterceptor) {
+            when {
+                lineDockPair != null -> {
+                    LineInputDockContent(
+                        request = lineDockPair.first,
+                        isLineReady = lineDockPair.second,
+                        shouldKeepFocus = userActivatedLineInput,
+                        onUserActivated = { userActivatedLineInput = true },
+                        draftState = commandDraftState,
+                        onDraftChange = onCommandDraftChange,
+                        quickChips = quickChips,
+                        commandHistory = commandHistory,
+                        showHistoryControls = showHistoryControls,
+                        useBuiltinKeyboard = useBuiltinKeyboard,
+                        glideTypingEnabled = glideTypingEnabled,
+                        vocabContext = vocabContext,
+                        builtinKeyboardVisible = builtinKeyboardVisible,
+                        hasHardwareKeyboard = hasHardwareKeyboard,
+                        onBuiltinKeyboardVisibilityChange = onBuiltinKeyboardVisibilityChange,
+                        onToggleKeyboardMode = onToggleKeyboardMode,
+                        onSubmitLine = onSubmitLine,
+                        onCycleHistoryPrevious = onCycleHistoryPrevious,
+                        onCycleHistoryNext = onCycleHistoryNext,
+                        onCustomizeChipsClick = onCustomizeChipsClick,
+                        isCompactWidth = isCompactWidth,
+                        isCompactHeight = isCompactHeight
+                    )
+                }
+                activeInput is GlkInputRequest.Char -> {
+                    CharInputDockContent(
+                        useBuiltinKeyboard = useBuiltinKeyboard,
+                        builtinKeyboardVisible = builtinKeyboardVisible,
+                        hasHardwareKeyboard = hasHardwareKeyboard,
+                        onBuiltinKeyboardVisibilityChange = onBuiltinKeyboardVisibilityChange,
+                        isCompactHeight = isCompactHeight,
+                        onSubmitCharCode = onSubmitCharCode
+                    )
+                }
+                else -> {
+                    IdleFooterContent(
+                        status = sessionStatus,
+                        onReturnToLibrary = onReturnToLibrary
+                    )
+                }
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LineInputDockContent(
     request: GlkInputRequest.Line,
@@ -236,6 +294,13 @@ private fun LineInputDockContent(
     quickChips: List<QuickCommandChip>,
     commandHistory: List<String>,
     showHistoryControls: Boolean,
+    useBuiltinKeyboard: Boolean,
+    glideTypingEnabled: Boolean,
+    vocabContext: StoryVocabularyContext,
+    builtinKeyboardVisible: Boolean,
+    hasHardwareKeyboard: Boolean,
+    onBuiltinKeyboardVisibilityChange: (Boolean) -> Unit,
+    onToggleKeyboardMode: (() -> Unit)?,
     onSubmitLine: (String, Int) -> Unit,
     onCycleHistoryPrevious: () -> Unit,
     onCycleHistoryNext: () -> Unit,
@@ -245,14 +310,34 @@ private fun LineInputDockContent(
 ) {
     val draft by draftState
     var showHistoryMenu by remember { mutableStateOf(false) }
+    var fieldFocused by remember { mutableStateOf(false) }
+    var glideSuggestion by remember { mutableStateOf<GlideWordSuggestion?>(null) }
+    val activeGlideSuggestion = glideSuggestion?.takeIf { s ->
+        s.wordRange.min >= 0 &&
+            s.wordRange.max <= draft.text.length &&
+            draft.text.substring(s.wordRange.min, s.wordRange.max) == s.selectedWord
+    }
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    // In compact Phone Landscape while the IME is open, auto-collapse quick chips into a toggle pill
-    // so story output remains legible above the keyboard.
-    var userExpandedChipsInCompactIme by remember(imeVisible, isCompactHeight) {
+    val keyboardVisible = if (useBuiltinKeyboard) builtinKeyboardVisible else imeVisible
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val inputInteractionSource = remember { MutableInteractionSource() }
+    // In compact Phone Landscape while a soft keyboard is open, auto-collapse quick chips into a
+    // toggle pill so story output remains legible above the keyboard.
+    var userExpandedChipsInCompactIme by remember(keyboardVisible, isCompactHeight) {
         mutableStateOf(false)
     }
-    val showChipRow = !(isCompactHeight && imeVisible) || userExpandedChipsInCompactIme
+    val showChipRow = !(isCompactHeight && keyboardVisible) || userExpandedChipsInCompactIme
     val focusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(inputInteractionSource, useBuiltinKeyboard, hasHardwareKeyboard) {
+        inputInteractionSource.interactions.collect { interaction ->
+            if (interaction is PressInteraction.Release && useBuiltinKeyboard && !hasHardwareKeyboard) {
+                onUserActivated()
+                onBuiltinKeyboardVisibilityChange(true)
+            }
+        }
+    }
 
     LaunchedEffect(isLineReady, request.windowId, request.eventGeneration, shouldKeepFocus) {
         if (isLineReady && shouldKeepFocus) {
@@ -261,10 +346,17 @@ private fun LineInputDockContent(
     }
 
     val submitAndRetainFocus: (String, Int) -> Unit = { text, terminator ->
+        glideSuggestion = null
         onUserActivated()
         runCatching { focusRequester.requestFocus() }
         if (isLineReady) {
             onSubmitLine(text, terminator)
+        }
+    }
+
+    val submitChipDirectly: (String) -> Unit = { command ->
+        if (isLineReady) {
+            onSubmitLine(command, 0)
         }
     }
 
@@ -283,12 +375,12 @@ private fun LineInputDockContent(
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(
                     horizontal = 10.dp,
-                    vertical = if (isCompactHeight) 2.dp else 6.dp
+                    vertical = if (isCompactHeight || keyboardVisible) 2.dp else 4.dp
                 ),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (isCompactHeight && imeVisible) {
+                if (isCompactHeight && keyboardVisible) {
                     item(key = "_collapse_chips") {
                         SuggestionChip(
                             onClick = { userExpandedChipsInCompactIme = false },
@@ -314,6 +406,9 @@ private fun LineInputDockContent(
                                             showHistoryMenu = false
                                             onUserActivated()
                                             runCatching { focusRequester.requestFocus() }
+                                            if (useBuiltinKeyboard && !hasHardwareKeyboard) {
+                                                onBuiltinKeyboardVisibilityChange(true)
+                                            }
                                             onDraftChange(
                                                 TextFieldValue(
                                                     text = cmd,
@@ -332,10 +427,13 @@ private fun LineInputDockContent(
                     AssistChip(
                         onClick = {
                             if (chip.autoSubmit) {
-                                submitAndRetainFocus(chip.command, 0)
+                                submitChipDirectly(chip.command)
                             } else {
                                 onUserActivated()
                                 runCatching { focusRequester.requestFocus() }
+                                if (useBuiltinKeyboard && !hasHardwareKeyboard) {
+                                    onBuiltinKeyboardVisibilityChange(true)
+                                }
                                 val updated = if (draft.text.isEmpty() || draft.text.endsWith(" ")) {
                                     draft.text + chip.command
                                 } else {
@@ -376,7 +474,7 @@ private fun LineInputDockContent(
                     start = 10.dp,
                     end = 10.dp,
                     top = if (showChipRow) 0.dp else 4.dp,
-                    bottom = if (isCompactHeight) 6.dp else 10.dp
+                    bottom = if (isCompactHeight || (useBuiltinKeyboard && builtinKeyboardVisible)) 4.dp else 8.dp
                 ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -394,7 +492,7 @@ private fun LineInputDockContent(
                         runCatching { focusRequester.requestFocus() }
                         onCycleHistoryPrevious()
                     },
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier.size(44.dp)
                 ) {
                     Icon(
                         Icons.Default.KeyboardArrowUp,
@@ -407,7 +505,7 @@ private fun LineInputDockContent(
                         runCatching { focusRequester.requestFocus() }
                         onCycleHistoryNext()
                     },
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier.size(44.dp)
                 ) {
                     Icon(
                         Icons.Default.KeyboardArrowDown,
@@ -416,79 +514,283 @@ private fun LineInputDockContent(
                 }
             }
 
-            OutlinedTextField(
-                value = draft,
-                onValueChange = onDraftChange,
-                placeholder = { Text(stringResource(R.string.dock_command_hint)) },
-                singleLine = true,
-                shape = RoundedCornerShape(24.dp),
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.None,
-                    autoCorrectEnabled = true,
-                    imeAction = ImeAction.Send
-                ),
-                keyboardActions = KeyboardActions(
-                    onSend = { submitAndRetainFocus(draft.text, 0) }
-                ),
-                trailingIcon = {
-                    if (draft.text.isNotEmpty()) {
-                        IconButton(onClick = {
-                            onUserActivated()
-                            runCatching { focusRequester.requestFocus() }
-                            onDraftChange(TextFieldValue(""))
-                        }) {
-                            Icon(Icons.Default.Clear, contentDescription = stringResource(R.string.dock_clear_input))
-                        }
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                border = BorderStroke(
+                    width = if (fieldFocused) 1.5.dp else 1.dp,
+                    color = if (fieldFocused) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
                     }
-                },
+                ),
                 modifier = Modifier
                     .weight(1f)
-                    .focusRequester(focusRequester)
-                    .onFocusChanged { state ->
-                        if (state.isFocused) {
-                            onUserActivated()
+                    .heightIn(min = 42.dp)
+            ) {
+                BasicTextField(
+                    value = draft,
+                    onValueChange = onDraftChange,
+                    singleLine = true,
+                    interactionSource = inputInteractionSource,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = MaterialTheme.colorScheme.onSurface
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = true,
+                        keyboardType = KeyboardType.Ascii,
+                        imeAction = ImeAction.Send,
+                        platformImeOptions = PlatformImeOptions(privateImeOptions = "nm")
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onSend = { submitAndRetainFocus(draft.text, 0) }
+                    ),
+                    decorationBox = { innerTextField ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = if (draft.text.isNotEmpty()) 4.dp else 14.dp)
+                                .heightIn(min = 42.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (draft.text.isEmpty()) {
+                                    Text(
+                                        text = stringResource(R.string.dock_command_hint),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                                innerTextField()
+                            }
+                            if (draft.text.isNotEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        glideSuggestion = null
+                                        onUserActivated()
+                                        runCatching { focusRequester.requestFocus() }
+                                        onDraftChange(TextFieldValue(""))
+                                    },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Clear,
+                                        contentDescription = stringResource(R.string.dock_clear_input),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
-                    }
-                    .onPreviewKeyEvent { keyEvent ->
-                        if (keyEvent.type != KeyEventType.KeyDown) {
-                            return@onPreviewKeyEvent false
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { state ->
+                            fieldFocused = state.isFocused
+                            if (state.isFocused) {
+                                onUserActivated()
+                                if (useBuiltinKeyboard && !hasHardwareKeyboard) {
+                                    onBuiltinKeyboardVisibilityChange(true)
+                                }
+                            }
                         }
-                        when (keyEvent.key) {
-                            Key.DirectionUp -> {
-                                onCycleHistoryPrevious()
-                                true
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (keyEvent.type != KeyEventType.KeyDown) {
+                                return@onPreviewKeyEvent false
                             }
-                            Key.DirectionDown -> {
-                                onCycleHistoryNext()
-                                true
-                            }
-                            Key.Enter, Key.NumPadEnter -> {
-                                submitAndRetainFocus(draft.text, 0)
-                                true
-                            }
-                            Key.Escape -> {
-                                if (request.customTerminators.contains(GLKConstants.keycode_Escape)) {
-                                    submitAndRetainFocus(draft.text, GLKConstants.keycode_Escape)
+                            when (keyEvent.key) {
+                                Key.DirectionUp -> {
+                                    onCycleHistoryPrevious()
                                     true
-                                } else false
-                            }
-                            Key.Tab -> {
-                                if (request.customTerminators.contains(GLKConstants.keycode_Tab)) {
-                                    submitAndRetainFocus(draft.text, GLKConstants.keycode_Tab)
+                                }
+                                Key.DirectionDown -> {
+                                    onCycleHistoryNext()
                                     true
-                                } else false
+                                }
+                                Key.Enter, Key.NumPadEnter -> {
+                                    submitAndRetainFocus(draft.text, 0)
+                                    true
+                                }
+                                Key.Escape -> {
+                                    if (request.customTerminators.contains(GLKConstants.keycode_Escape)) {
+                                        submitAndRetainFocus(draft.text, GLKConstants.keycode_Escape)
+                                        true
+                                    } else false
+                                }
+                                Key.Tab -> {
+                                    if (request.customTerminators.contains(GLKConstants.keycode_Tab)) {
+                                        submitAndRetainFocus(draft.text, GLKConstants.keycode_Tab)
+                                        true
+                                    } else false
+                                }
+                                else -> false
                             }
-                            else -> false
                         }
+                )
+            }
+
+            val toggleKeyboardDesc = if (keyboardVisible) {
+                stringResource(R.string.dock_hide_keyboard)
+            } else {
+                stringResource(R.string.dock_show_keyboard)
+            }
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = toggleKeyboardDesc
                     }
-            )
+                    .combinedClickable(
+                        onClick = {
+                            if (useBuiltinKeyboard) {
+                                if (builtinKeyboardVisible) {
+                                    onBuiltinKeyboardVisibilityChange(false)
+                                    focusManager.clearFocus()
+                                } else {
+                                    onUserActivated()
+                                    runCatching { focusRequester.requestFocus() }
+                                    onBuiltinKeyboardVisibilityChange(true)
+                                }
+                            } else {
+                                if (imeVisible) {
+                                    keyboardController?.hide()
+                                } else {
+                                    onUserActivated()
+                                    runCatching { focusRequester.requestFocus() }
+                                    keyboardController?.show()
+                                }
+                            }
+                        },
+                        onLongClick = { onToggleKeyboardMode?.invoke() }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (keyboardVisible) {
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    CompactKeyboardGlyph(tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
 
             FilledIconButton(
                 onClick = { submitAndRetainFocus(draft.text, 0) },
                 enabled = isLineReady,
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier.size(44.dp)
             ) {
                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.dock_send_command))
+            }
+        }
+
+        AnimatedVisibility(
+            visible = useBuiltinKeyboard && builtinKeyboardVisible,
+            enter = expandVertically(),
+            exit = shrinkVertically()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(thickness = 0.5.dp)
+                val precedingWord = remember(draft.text, draft.selection) {
+                    BuiltinKeyboardTextOps.extractPrecedingWord(draft.text, draft.selection.min)
+                }
+                val effectiveVocabContext = remember(vocabContext, precedingWord) {
+                    vocabContext.copy(precedingWord = precedingWord)
+                }
+                val tapPrefixInfo = remember(draft.text, draft.selection) {
+                    BuiltinKeyboardTextOps.extractCurrentWordPrefix(draft.text, draft.selection.min)
+                }
+                val tapPrecedingWord = remember(draft.text, tapPrefixInfo) {
+                    if (tapPrefixInfo != null) {
+                        BuiltinKeyboardTextOps.extractPrecedingWord(draft.text, tapPrefixInfo.first.min)
+                    } else {
+                        precedingWord
+                    }
+                }
+                val tapVocabContext = remember(vocabContext, tapPrecedingWord) {
+                    vocabContext.copy(precedingWord = tapPrecedingWord)
+                }
+                BuiltinIfKeyboard(
+                    onInsertText = { insertion ->
+                        glideSuggestion = null
+                        onDraftChange(BuiltinKeyboardTextOps.insertText(draftState.value, insertion))
+                    },
+                    onBackspace = {
+                        glideSuggestion = null
+                        onDraftChange(BuiltinKeyboardTextOps.backspace(draftState.value))
+                    },
+                    onSubmit = {
+                        glideSuggestion = null
+                        submitAndRetainFocus(draftState.value.text, 0)
+                    },
+                    isCompactHeight = isCompactHeight,
+                    glideEnabled = glideTypingEnabled,
+                    isCharMode = false,
+                    vocabContext = effectiveVocabContext,
+                    activeSuggestion = activeGlideSuggestion,
+                    activeWordPrefix = tapPrefixInfo?.second,
+                    tapVocabContext = tapVocabContext,
+                    onCommitGlide = { bestWord, candidates ->
+                        val (updatedVal, range) = BuiltinKeyboardTextOps.insertGlidedWord(
+                            draftState.value,
+                            bestWord
+                        )
+                        onDraftChange(updatedVal)
+                        glideSuggestion = GlideWordSuggestion(
+                            wordRange = range,
+                            selectedWord = bestWord,
+                            candidates = candidates
+                        )
+                    },
+                    onSelectAlternative = { replacement ->
+                        val currentSuggestion = activeGlideSuggestion
+                        if (currentSuggestion != null && replacement != currentSuggestion.selectedWord) {
+                            val (updatedVal, nextRange) = BuiltinKeyboardTextOps.replaceRange(
+                                current = draftState.value,
+                                range = currentSuggestion.wordRange,
+                                replacement = replacement
+                            )
+                            onDraftChange(updatedVal)
+                            glideSuggestion = currentSuggestion.copy(
+                                wordRange = nextRange,
+                                selectedWord = replacement
+                            )
+                        }
+                    },
+                    onSelectTapCompletion = { completion ->
+                        val livePrefix = BuiltinKeyboardTextOps.extractCurrentWordPrefix(
+                            draftState.value.text,
+                            draftState.value.selection.min
+                        )
+                        if (livePrefix != null) {
+                            val (updatedVal, _) = BuiltinKeyboardTextOps.replaceRange(
+                                current = draftState.value,
+                                range = livePrefix.first,
+                                replacement = completion
+                            )
+                            onDraftChange(updatedVal)
+                        }
+                        glideSuggestion = null
+                    },
+                    onInsertHintWord = { hint ->
+                        glideSuggestion = null
+                        val (updatedVal, _) = BuiltinKeyboardTextOps.insertGlidedWord(
+                            draftState.value,
+                            hint
+                        )
+                        onDraftChange(updatedVal)
+                    }
+                )
             }
         }
     }
@@ -496,6 +798,11 @@ private fun LineInputDockContent(
 
 @Composable
 private fun CharInputDockContent(
+    useBuiltinKeyboard: Boolean,
+    builtinKeyboardVisible: Boolean,
+    hasHardwareKeyboard: Boolean,
+    onBuiltinKeyboardVisibilityChange: (Boolean) -> Unit,
+    isCompactHeight: Boolean,
     onSubmitCharCode: (Int) -> Unit
 ) {
     val focusRequester = remember { FocusRequester() }
@@ -511,7 +818,7 @@ private fun CharInputDockContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -522,7 +829,7 @@ private fun CharInputDockContent(
                 modifier = Modifier.weight(1f)
             )
             Box(contentAlignment = Alignment.Center) {
-                // Sentinel BasicTextField captures Gboard/IME single keypresses and Backspace without requiring Enter
+                // Sentinel BasicTextField captures hardware or system IME single keypresses without requiring Enter
                 BasicTextField(
                     value = sentinelField,
                     onValueChange = { updated ->
@@ -539,7 +846,8 @@ private fun CharInputDockContent(
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Ascii,
                         autoCorrectEnabled = false,
-                        imeAction = ImeAction.Done
+                        imeAction = ImeAction.Done,
+                        platformImeOptions = PlatformImeOptions(privateImeOptions = "nm")
                     ),
                     keyboardActions = KeyboardActions(
                         onDone = { onSubmitCharCode(GLKConstants.keycode_Return) }
@@ -575,13 +883,17 @@ private fun CharInputDockContent(
                 )
                 FilledTonalButton(
                     onClick = {
-                        focusRequester.requestFocus()
-                        keyboardController?.show()
+                        if (useBuiltinKeyboard && !hasHardwareKeyboard) {
+                            onBuiltinKeyboardVisibilityChange(!builtinKeyboardVisible)
+                        } else {
+                            focusRequester.requestFocus()
+                            keyboardController?.show()
+                        }
                     },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.heightIn(min = 48.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 42.dp)
                 ) {
-                    Text("Keyboard")
+                    Text(if (useBuiltinKeyboard && builtinKeyboardVisible) "Hide keys" else "Keyboard")
                 }
             }
         }
@@ -589,7 +901,7 @@ private fun CharInputDockContent(
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 10.dp),
+                .padding(bottom = if (useBuiltinKeyboard && builtinKeyboardVisible) 4.dp else 8.dp),
             contentPadding = PaddingValues(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -597,6 +909,28 @@ private fun CharInputDockContent(
                 AssistChip(
                     onClick = { onSubmitCharCode(item.glkCode) },
                     label = { Text(item.label) }
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = useBuiltinKeyboard && builtinKeyboardVisible,
+            enter = expandVertically(),
+            exit = shrinkVertically()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(thickness = 0.5.dp)
+                BuiltinIfKeyboard(
+                    onInsertText = { ch ->
+                        if (ch.isNotEmpty()) {
+                            onSubmitCharCode(ch.codePointAt(0))
+                        }
+                    },
+                    onBackspace = { onSubmitCharCode(GLKConstants.keycode_Delete) },
+                    onSubmit = { onSubmitCharCode(GLKConstants.keycode_Return) },
+                    isCompactHeight = isCompactHeight,
+                    glideEnabled = false,
+                    isCharMode = true
                 )
             }
         }

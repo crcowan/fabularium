@@ -1,8 +1,10 @@
 package com.luxlunae.fabularium.ui
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
-import android.preference.PreferenceManager
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -10,10 +12,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -29,39 +27,35 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.luxlunae.fabularium.FabLogger
 import com.luxlunae.fabularium.MainActivity
 import com.luxlunae.fabularium.PreferencesActivity
 import com.luxlunae.fabularium.R
 import com.luxlunae.fabularium.play.GameLibraryItem
-import com.luxlunae.fabularium.play.GameLibraryRepository
-import com.luxlunae.fabularium.prefs.FabulariumSettingsRepository
-import com.luxlunae.fabularium.storage.CoreAssetsInstaller
-import com.luxlunae.fabularium.storage.StagedSaveFile
 import com.luxlunae.fabularium.ui.components.ResponsivePostureSpec
 import com.luxlunae.fabularium.ui.library.GameLibraryScreen
 import com.luxlunae.fabularium.ui.settings.SettingsScreen
 import com.luxlunae.fabularium.ui.workspace.WorkspaceScreen
 import com.luxlunae.glk.GLKActivity
-import com.luxlunae.glk.GLKConstants
 import kotlinx.coroutines.launch
 import java.io.File
-import java.util.Locale
 
-private enum class AppDestination(val labelResId: Int, val icon: ImageVector) {
-    LIBRARY(R.string.nav_library, Icons.Default.Home),
-    WORKSPACE(R.string.nav_workspace, Icons.AutoMirrored.Filled.List),
-    SETTINGS(R.string.nav_settings, Icons.Default.Settings)
+private tailrec fun Context.findComponentActivity(): ComponentActivity {
+    return when (this) {
+        is ComponentActivity -> this
+        is ContextWrapper -> baseContext.findComponentActivity()
+        else -> error("FabulariumApp must be hosted inside a ComponentActivity")
+    }
 }
 
 /**
@@ -72,93 +66,69 @@ private enum class AppDestination(val labelResId: Int, val icon: ImageVector) {
 @Composable
 fun FabulariumApp() {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val componentActivity = remember(context) { context.findComponentActivity() }
+    val appViewModel = remember(componentActivity) {
+        ViewModelProvider(componentActivity)[FabulariumAppViewModel::class.java]
+    }
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val saveableStateHolder = rememberSaveableStateHolder()
 
-    val libraryRepository = remember(context) { GameLibraryRepository(context) }
-    val settingsRepository = remember(context) { FabulariumSettingsRepository(context) }
+    val settingsState by appViewModel.settingsRepository.state.collectAsStateWithLifecycle()
+    val libraryState by appViewModel.libraryRepository.state.collectAsStateWithLifecycle()
+    val currentDestination by appViewModel.currentDestination.collectAsStateWithLifecycle()
 
-    DisposableEffect(settingsRepository) {
-        onDispose { settingsRepository.release() }
-    }
-
-    val settingsState by settingsRepository.state.collectAsStateWithLifecycle()
-    val libraryState by libraryRepository.state.collectAsStateWithLifecycle()
-    var currentDestination by remember { mutableStateOf(AppDestination.LIBRARY) }
-    var pendingSaveImportGame by remember { mutableStateOf<GameLibraryItem?>(null) }
-    var pendingSaveExportFile by remember { mutableStateOf<StagedSaveFile?>(null) }
-
-    val launchGuarded: (String, suspend () -> Unit) -> Unit = { actionLabel, block ->
-        scope.launch {
-            runCatching { block() }
-                .onFailure { err ->
-                    FabLogger.error("FabulariumApp: $actionLabel failed: ${err.message}")
-                    val detail = err.message?.takeIf { it.isNotBlank() }
-                    snackbarHostState.showSnackbar(
-                        if (detail != null) "$actionLabel failed: $detail" else "$actionLabel failed"
-                    )
-                }
+    DisposableEffect(appViewModel, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                appViewModel.onHostResumed()
+            }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(Unit) {
-        @Suppress("DEPRECATION")
-        PreferenceManager.setDefaultValues(context, R.xml.preferences, false)
-        runCatching {
-            CoreAssetsInstaller.ensureCoreAssets(context, forceOverwrite = false)
-            libraryRepository.loadFromDb(settingsState.serverUrl)
-        }.onFailure { err ->
-            FabLogger.error("FabulariumApp: initial startup failed: ${err.message}")
-            snackbarHostState.showSnackbar(
-                err.message?.takeIf { it.isNotBlank() }
-                    ?.let { "Library load error: $it" }
-                    ?: "Could not load story library"
-            )
+    LaunchedEffect(appViewModel) {
+        appViewModel.ensureStartupLoaded()
+    }
+
+    LaunchedEffect(appViewModel) {
+        appViewModel.uiMessages.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
         }
     }
 
     LaunchedEffect(libraryState.statusMessage) {
         val msg = libraryState.statusMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
-        libraryRepository.clearStatusMessage()
+        appViewModel.clearStatusMessage()
     }
 
     val importStoriesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
-        if (uris.isNotEmpty()) {
-            launchGuarded("Import stories") { libraryRepository.importStories(uris, settingsState.serverUrl) }
-        }
+        appViewModel.importStories(uris)
     }
 
     val importFolderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { treeUri: Uri? ->
         if (treeUri != null) {
-            launchGuarded("Import folder") { libraryRepository.importFolder(treeUri, settingsState.serverUrl) }
+            appViewModel.importFolder(treeUri)
         }
     }
 
     val importSaveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        val game = pendingSaveImportGame
-        pendingSaveImportGame = null
-        if (uri != null && game != null) {
-            launchGuarded("Import save") {
-                libraryRepository.importSaveForGame(game.ifid, GLKConstants.fileusage_SavedGame, uri)
-            }
-        }
+        appViewModel.handleSaveImportResult(uri)
     }
 
     val exportSaveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*")
     ) { uri: Uri? ->
-        val save = pendingSaveExportFile
-        pendingSaveExportFile = null
-        if (uri != null && save != null) {
-            launchGuarded("Export save") { libraryRepository.exportSaveForGame(save.file, uri) }
-        }
+        appViewModel.handleSaveExportResult(uri)
     }
 
     val launchGame: (GameLibraryItem) -> Unit = { game ->
@@ -205,7 +175,7 @@ fun FabulariumApp() {
                             val label = stringResource(dest.labelResId)
                             NavigationBarItem(
                                 selected = currentDestination == dest,
-                                onClick = { currentDestination = dest },
+                                onClick = { appViewModel.setDestination(dest) },
                                 icon = { Icon(dest.icon, contentDescription = label) },
                                 label = { Text(label) }
                             )
@@ -225,7 +195,7 @@ fun FabulariumApp() {
                             val label = stringResource(dest.labelResId)
                             NavigationRailItem(
                                 selected = currentDestination == dest,
-                                onClick = { currentDestination = dest },
+                                onClick = { appViewModel.setDestination(dest) },
                                 icon = { Icon(dest.icon, contentDescription = label) },
                                 label = { Text(label) }
                             )
@@ -233,87 +203,49 @@ fun FabulariumApp() {
                     }
                 }
 
-                when (currentDestination) {
-                    AppDestination.LIBRARY -> {
-                        GameLibraryScreen(
-                            uiState = libraryState,
-                            onSearchQueryChange = libraryRepository::setSearchQuery,
-                            onSelectSort = libraryRepository::setSort,
-                            onImportStoriesClick = { importStoriesLauncher.launch(arrayOf("*/*")) },
-                            onImportFolderClick = { importFolderLauncher.launch(null) },
-                            onRefreshClick = {
-                                launchGuarded("Scan library") { libraryRepository.rescanGamesDirectory(settingsState.serverUrl) }
-                            },
-                            onFetchMissingCovers = {
-                                launchGuarded("Fetch covers") {
-                                    libraryRepository.fetchMissingMetadataAndCovers(
-                                        serverUrl = settingsState.serverUrl,
-                                        forceAllMissing = true
-                                    )
-                                }
-                            },
-                            onCancelFetchMetadata = libraryRepository::cancelMetadataFetch,
-                            onSelectGame = { libraryRepository.selectGame(it.ifid) },
-                            onPlayGame = launchGame,
-                            onFetchMetadata = { game ->
-                                launchGuarded("Fetch metadata") {
-                                    libraryRepository.downloadMetadataFromIfdb(game.ifid, settingsState.serverUrl)
-                                }
-                            },
-                            onDownloadResource = { game, resource ->
-                                libraryRepository.downloadResourceForGame(game.ifid, resource)
-                            },
-                            onImportSaveForGame = { game ->
-                                pendingSaveImportGame = game
-                                importSaveLauncher.launch(arrayOf("*/*"))
-                            },
-                            onExportSaveFile = { save ->
-                                pendingSaveExportFile = save
-                                exportSaveLauncher.launch(save.fileName)
-                            },
-                            onDeleteSaveFile = { save ->
-                                launchGuarded("Delete save") { libraryRepository.deleteSaveForGame(save.file) }
-                            },
-                            onRemoveGame = { game, deleteFile ->
-                                launchGuarded("Remove story") { libraryRepository.removeGame(game.ifid, deleteFile) }
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    AppDestination.WORKSPACE -> {
-                        WorkspaceScreen(
-                            onAddFileToLibrary = { file ->
-                                val ext = file.extension.lowercase(Locale.ROOT)
-                                val guessedFormat = when (ext) {
-                                    "z1", "z2", "z3", "z4", "z5", "z6", "z7", "z8", "zblorb", "zlb" -> "zcode"
-                                    "ulx", "gblorb", "glb", "blb" -> "glulx"
-                                    "t3" -> "tads3"
-                                    "t2", "gam" -> "tads2"
-                                    "taf" -> "adrift"
-                                    "hex" -> "hugo"
-                                    "html", "htm" -> "html"
-                                    else -> "glulx"
-                                }
-                                launchGuarded("Add story to Library") {
-                                    libraryRepository.addManualStory(
-                                        file = file,
-                                        title = file.nameWithoutExtension,
-                                        author = "Unknown author",
-                                        format = guessedFormat
-                                    )
-                                    snackbarHostState.showSnackbar("Added ${file.name} to Library")
-                                }
-                            },
-                            onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    AppDestination.SETTINGS -> {
-                        SettingsScreen(
-                            settingsRepository = settingsRepository,
-                            onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
-                            modifier = Modifier.weight(1f)
-                        )
+                saveableStateHolder.SaveableStateProvider(currentDestination.name) {
+                    when (currentDestination) {
+                        AppDestination.LIBRARY -> {
+                            GameLibraryScreen(
+                                uiState = libraryState,
+                                onSearchQueryChange = appViewModel::setSearchQuery,
+                                onSelectSort = appViewModel::setSort,
+                                onImportStoriesClick = { importStoriesLauncher.launch(arrayOf("*/*")) },
+                                onImportFolderClick = { importFolderLauncher.launch(null) },
+                                onRefreshClick = appViewModel::rescanLibrary,
+                                onFetchMissingCovers = appViewModel::fetchMissingCovers,
+                                onCancelFetchMetadata = appViewModel::cancelFetchMetadata,
+                                onSelectGame = { appViewModel.selectGame(it.ifid) },
+                                onPlayGame = launchGame,
+                                onFetchMetadata = appViewModel::fetchMetadata,
+                                onDownloadResource = appViewModel::downloadResource,
+                                onImportSaveForGame = { game ->
+                                    appViewModel.prepareSaveImport(game)
+                                    importSaveLauncher.launch(arrayOf("*/*"))
+                                },
+                                onExportSaveFile = { save ->
+                                    appViewModel.prepareSaveExport(save)
+                                    exportSaveLauncher.launch(save.fileName)
+                                },
+                                onDeleteSaveFile = appViewModel::deleteSave,
+                                onRemoveGame = appViewModel::removeGame,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        AppDestination.WORKSPACE -> {
+                            WorkspaceScreen(
+                                onAddFileToLibrary = appViewModel::addManualStoryFromWorkspace,
+                                onShowMessage = appViewModel::postMessage,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        AppDestination.SETTINGS -> {
+                            SettingsScreen(
+                                settingsRepository = appViewModel.settingsRepository,
+                                onShowMessage = appViewModel::postMessage,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }

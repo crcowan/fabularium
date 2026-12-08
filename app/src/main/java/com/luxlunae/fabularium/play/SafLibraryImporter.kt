@@ -51,7 +51,7 @@ object SafLibraryImporter {
         for (file in files) {
             if (file.isFile) {
                 buffer.clear()
-                IFictionDbHelper.addGameMetaData(appContext, file, dbHelper, buffer, null)
+                IFictionDbHelper.addGameMetaData(appContext, file, dbHelper, buffer)
                 count++
             }
         }

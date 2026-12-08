@@ -25,21 +25,15 @@ import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Parcel;
 import android.os.Parcelable;
-import android.preference.CheckBoxPreference;
-import android.preference.ListPreference;
-import android.preference.Preference;
-import android.preference.PreferenceFragment;
-import android.preference.PreferenceGroup;
-import android.preference.PreferenceManager;
-import android.preference.SwitchPreference;
+import androidx.activity.ComponentActivity;
 import androidx.annotation.Nullable;
-import androidx.appcompat.app.AppCompatActivity;
 
+import com.luxlunae.fabularium.prefs.FabulariumSettingsRepository;
 import com.luxlunae.fabularium.ui.ComposeActivityHosts;
 
 import java.util.Map;
 
-public class PreferencesActivity extends AppCompatActivity {
+public class PreferencesActivity extends ComponentActivity {
     public static final String KEY_PREF_BYTE_ORDER = "pref_byteOrder";
     public static final String KEY_PREF_DEFAULT_CHARSET = "pref_defCharset";
 
@@ -62,6 +56,7 @@ public class PreferencesActivity extends AppCompatActivity {
 
     public static final String KEY_PREF_SERVER_URL = "pref_serverURL";
     public static final String KEY_PREF_BUILTIN_KEYBOARD = "pref_useBuiltinKeyboard";
+    public static final String KEY_PREF_GLIDE_TYPING = "pref_glideTyping";
 
     public static final String KEY_PREF_HTML_ENABLE_JS = "pref_htmlEnableJavascript";
     public static final String KEY_PREF_HTML_ENABLE_DOM = "pref_htmlEnableDomStorageAPI";
@@ -152,7 +147,7 @@ public class PreferencesActivity extends AppCompatActivity {
     public static ParcelableSharedPrefs getReadOnlyPrefs(Context c) {
         // Returns a ReadOnlyPreferences object representing current state of
         // preferences (as for Context c), which can then be sent between processes
-        return new ParcelableSharedPrefs(PreferenceManager.getDefaultSharedPreferences(c));
+        return new ParcelableSharedPrefs(FabulariumSettingsRepository.getDefaultPrefs(c));
     }
 
     public static class ParcelableSharedPrefs implements Parcelable {
@@ -229,60 +224,6 @@ public class PreferencesActivity extends AppCompatActivity {
             if (mPrefs != null) {
                 out.writeBundle(mPrefs);
             }
-        }
-    }
-
-    public static class SettingsFragment extends PreferenceFragment implements SharedPreferences.OnSharedPreferenceChangeListener {
-        @Override
-        public void onCreate(Bundle savedInstanceState) {
-            super.onCreate(savedInstanceState);
-            addPreferencesFromResource(R.xml.preferences);
-        }
-
-        @Override
-        public void onResume() {
-            super.onResume();
-            getPreferenceScreen().getSharedPreferences().registerOnSharedPreferenceChangeListener(this);
-            for (int i = 0; i < getPreferenceScreen().getPreferenceCount(); ++i) {
-                Preference preference = getPreferenceScreen().getPreference(i);
-                if (preference instanceof PreferenceGroup) {
-                    PreferenceGroup preferenceGroup = (PreferenceGroup) preference;
-                    for (int j = 0; j < preferenceGroup.getPreferenceCount(); ++j) {
-                        Preference singlePref = preferenceGroup.getPreference(j);
-                        updatePreference(singlePref, singlePref.getKey());
-                    }
-                } else {
-                    if (preference instanceof CheckBoxPreference) {
-                        continue;
-                    }
-                    updatePreference(preference, preference.getKey());
-                }
-            }
-        }
-
-        @Override
-        public void onPause() {
-            super.onPause();
-            getPreferenceScreen().getSharedPreferences()
-                    .unregisterOnSharedPreferenceChangeListener(this);
-        }
-
-        @Override
-        public void onSharedPreferenceChanged(SharedPreferences sharedPreferences, String key) {
-            updatePreference(findPreference(key), key);
-        }
-
-        private void updatePreference(@Nullable Preference preference, String key) {
-            if (preference == null || preference instanceof CheckBoxPreference || preference instanceof SwitchPreference) {
-                return;
-            }
-            if (preference instanceof ListPreference) {
-                ListPreference listPreference = (ListPreference) preference;
-                listPreference.setSummary(listPreference.getEntry());
-                return;
-            }
-            SharedPreferences sharedPrefs = getPreferenceManager().getSharedPreferences();
-            preference.setSummary(sharedPrefs.getString(key, "Default"));
         }
     }
 }

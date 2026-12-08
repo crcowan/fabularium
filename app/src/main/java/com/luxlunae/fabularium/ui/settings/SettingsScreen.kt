@@ -134,6 +134,26 @@ fun SettingsScreen(
         // Gameplay & Keyboard UX
         item {
             SettingsGroupCard(title = "Keyboard & Gameplay Input") {
+                SwitchSettingRow(
+                    title = "Compact pure-text keyboard",
+                    subtitle = "Built-in QWERTY keyboard without emojis, GIFs, or toolbar clutter; turn off for system keyboard",
+                    checked = state.useBuiltinKeyboard,
+                    onCheckedChange = {
+                        settingsRepository.updateBoolean(PreferencesActivity.KEY_PREF_BUILTIN_KEYBOARD, it)
+                    }
+                )
+                if (state.useBuiltinKeyboard) {
+                    HorizontalDivider()
+                    SwitchSettingRow(
+                        title = "Glide typing (swipe to type)",
+                        subtitle = "Swipe across letter keys on the compact keyboard to enter English and story words",
+                        checked = state.glideTypingEnabled,
+                        onCheckedChange = {
+                            settingsRepository.updateBoolean(PreferencesActivity.KEY_PREF_GLIDE_TYPING, it)
+                        }
+                    )
+                }
+                HorizontalDivider()
                 ListItem(
                     headlineContent = { Text("Quick-action chips") },
                     supportingContent = {

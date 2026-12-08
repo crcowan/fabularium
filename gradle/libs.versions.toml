@@ -7,10 +7,6 @@ annotation = "1.11.0"
 appcompat = "1.8.0"
 material = "1.14.0"
 coreKtx = "1.18.0"
-fragment = "1.9.1"
-viewpager = "1.1.0"
-loader = "1.2.0"
-customview = "1.2.0"
 lifecycle = "2.10.0"
 activityCompose = "1.12.4"
 namedRegexp = "0.2.5"
@@ -21,10 +17,6 @@ androidx-annotation = { group = "androidx.annotation", name = "annotation", vers
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
 google-material = { group = "com.google.android.material", name = "material", version.ref = "material" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
-androidx-fragment = { group = "androidx.fragment", name = "fragment", version.ref = "fragment" }
-androidx-viewpager = { group = "androidx.viewpager", name = "viewpager", version.ref = "viewpager" }
-androidx-loader = { group = "androidx.loader", name = "loader", version.ref = "loader" }
-androidx-customview = { group = "androidx.customview", name = "customview", version.ref = "customview" }
 androidx-lifecycle-viewmodel = { group = "androidx.lifecycle", name = "lifecycle-viewmodel", version.ref = "lifecycle" }
 androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycle" }
 androidx-lifecycle-runtime-compose = { group = "androidx.lifecycle", name = "lifecycle-runtime-compose", version.ref = "lifecycle" }

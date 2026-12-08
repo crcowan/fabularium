@@ -98,10 +98,7 @@ class GlkSessionRepository {
                 text = inputText,
                 inputStyle = win.mWindowStyles[GLKConstants.style_Input]
             )
-            val hasScreen = model.hasAttachedScreen()
-            if (!hasScreen) {
-                onModelUpdated(model, clearModelPending = false)
-            }
+            onModelUpdated(model, clearModelPending = false)
         }
     }
 

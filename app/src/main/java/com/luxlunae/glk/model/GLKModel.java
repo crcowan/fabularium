@@ -20,7 +20,6 @@
 package com.luxlunae.glk.model;
 
 import android.app.Application;
-import androidx.fragment.app.FragmentManager;
 import androidx.lifecycle.AndroidViewModel;
 import android.content.Context;
 import android.content.res.AssetManager;
@@ -31,6 +30,7 @@ import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.os.Build;
+import android.speech.tts.TextToSpeech;
 import androidx.annotation.ColorInt;
 import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
@@ -52,9 +52,6 @@ import com.luxlunae.glk.model.stream.window.GLKTextWindowM;
 import com.luxlunae.glk.model.stream.window.GLKWindowM;
 import com.luxlunae.glk.model.style.GLKStyleSpan;
 import com.luxlunae.glk.repository.GlkSessionRepository;
-import com.luxlunae.glk.view.keyboard.GLKKeyboardMapping;
-import com.luxlunae.glk.view.window.GLKScreen;
-import com.luxlunae.glk.view.window.HVScrollView;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -68,6 +65,7 @@ import java.util.IllformedLocaleException;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Timer;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The Model updates the View and is manipulated by the Controller.
@@ -85,7 +83,7 @@ import java.util.Timer;
  * for more transparency.
  */
 @Keep
-public class GLKModel extends AndroidViewModel {
+public class GLKModel extends AndroidViewModel implements TextToSpeech.OnInitListener {
 
     public static final int TADS_COLOR_ALINK = 0;
     public static final int TADS_COLOR_BGCOLOR = 1;
@@ -159,8 +157,6 @@ public class GLKModel extends AndroidViewModel {
     @Nullable
     public GLKCharsetManager mCharsetMgr;
     @Nullable
-    public GLKKeyboardMapping[] mKeyboardMappings = null;
-    @Nullable
     public String mKeyboardName = null;
     public String mTerpName;
     public String mTerpLibName;
@@ -233,14 +229,18 @@ public class GLKModel extends AndroidViewModel {
         return (int) (dp * mDensity + 0.5f);
     }
 
-    private WeakReference<GLKScreen> mScreen;
-    private WeakReference<FragmentManager> mFragMgr;
     @Nullable
     private WeakReference<com.luxlunae.glk.GLKActivity> mActivityRef;
     @Nullable
     public Thread mControllerThread;
     @NonNull
     public final GlkSessionRepository mSessionRepository = new GlkSessionRepository();
+    @Nullable
+    private TextToSpeech mTts;
+    private volatile boolean mInitialised = false;
+    private volatile boolean mScreenReady = false;
+    private volatile boolean mTtsReady = true;
+    private final AtomicBoolean mShutdownDone = new AtomicBoolean(false);
 
     public GLKModel(@NonNull Application application) {
         super(application);
@@ -262,8 +262,134 @@ public class GLKModel extends AndroidViewModel {
         return mSessionRepository;
     }
 
-    public boolean hasAttachedScreen() {
-        return mScreen != null && mScreen.get() != null;
+    public boolean isInitialised() {
+        return mInitialised;
+    }
+
+    public boolean isTtsReady() {
+        return mTtsReady;
+    }
+
+    public synchronized void beginTtsCheck() {
+        mTtsReady = false;
+    }
+
+    public synchronized void markTtsUnavailable() {
+        shutdownTts();
+        mTtsReady = true;
+        startControllerIfReady();
+    }
+
+    public synchronized void initTtsEngine() {
+        if (mShutdownDone.get()) {
+            return;
+        }
+        if (mTts == null) {
+            mTts = new TextToSpeech(getApplication(), this);
+        } else {
+            mTtsReady = true;
+            startControllerIfReady();
+        }
+    }
+
+    @Override
+    public synchronized void onInit(int status) {
+        if (mShutdownDone.get()) {
+            shutdownTts();
+            return;
+        }
+        if (status == TextToSpeech.ERROR) {
+            GLKLogger.error("GLKModel: Android cannot initialise the text to speech engine. TTS will be disabled for this session.");
+            shutdownTts();
+        } else if (mTts != null) {
+            Locale targetLocale = (mLocale != null) ? mLocale : Locale.getDefault();
+            int r = mTts.setLanguage(targetLocale);
+            if (r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                GLKLogger.error("GLKModel: Android says the language of your specified locale (" +
+                        targetLocale.getLanguage() + ") is not supported for TTS. TTS will be disabled for this session.");
+                shutdownTts();
+            } else if (r == TextToSpeech.LANG_MISSING_DATA) {
+                GLKLogger.error("GLKModel: Android says your device is missing language data for your specified locale (" +
+                        targetLocale.getLanguage() + "). TTS will be disabled for this session.");
+                shutdownTts();
+            }
+            if (mTts != null) {
+                if (mTtsPitch != 1f) {
+                    r = mTts.setPitch(mTtsPitch);
+                    if (r == TextToSpeech.ERROR) {
+                        GLKLogger.warn("GLKModel: Android says it can't set the TTS pitch to " + mTtsPitch + ".");
+                    }
+                }
+                if (mTtsRate != 1f) {
+                    r = mTts.setSpeechRate(mTtsRate);
+                    if (r == TextToSpeech.ERROR) {
+                        GLKLogger.warn("GLKModel: Android says it can't set the TTS speech rate to " + mTtsRate + ".");
+                    }
+                }
+                GLKLogger.debug("GLKModel: successfully initialised text to speech engine with locale '" +
+                        targetLocale.getLanguage() + "'.");
+            }
+        }
+        mTtsReady = true;
+        startControllerIfReady();
+    }
+
+    public void silence() {
+        TextToSpeech tts = mTts;
+        if (tts != null) {
+            try {
+                tts.stop();
+            } catch (Exception ignored) {
+                // Ignore TTS engine stop errors when lifecycle transitions occur.
+            }
+        }
+    }
+
+    public void speakText(@Nullable String text) {
+        TextToSpeech tts = mTts;
+        if (tts == null || text == null || text.isEmpty()) {
+            return;
+        }
+        tts.speak(text, TextToSpeech.QUEUE_ADD, null, null);
+    }
+
+    private void shutdownTts() {
+        if (mTts != null) {
+            try {
+                mTts.stop();
+                mTts.shutdown();
+            } catch (Exception ignored) {
+                // Ignore TTS engine teardown errors during destroy.
+            }
+            mTts = null;
+        }
+    }
+
+    public synchronized void onViewportSizeChanged(int width, int height) {
+        setScreenSize(new Point(width, height));
+        mScreenReady = true;
+        startControllerIfReady();
+    }
+
+    public synchronized void ensureControllerStarted(@NonNull com.luxlunae.glk.GLKActivity activity) {
+        if (mShutdownDone.get()) {
+            return;
+        }
+        if (mControllerThread == null) {
+            mControllerThread = GLKController.create(this, activity);
+        }
+        startControllerIfReady();
+    }
+
+    public synchronized void startControllerIfReady() {
+        if (!mShutdownDone.get() && mControllerThread != null && !mControllerThread.isAlive()
+                && mScreenReady && mTtsReady) {
+            try {
+                mControllerThread.start();
+            } catch (IllegalThreadStateException e) {
+                GLKLogger.warn("GLKModel: controller thread is already started.");
+            }
+        }
     }
 
     private static GLKController.TerpType getTerpFromName(@NonNull String terpName) {
@@ -700,7 +826,6 @@ public class GLKModel extends AndroidViewModel {
                 3, "vertical scrollbar width", 0, 20);
         mVScrollbarWidthPx = sizeDp > 0 ? GLKUtils.dpToPx(sizeDp, dm) : 0;
         String o = sharedPref.getString(PreferencesActivity.KEY_PREF_VSCROLLBAR_GRAD_ORIENT, "6");
-        HVScrollView.setScrollbarGradientOrientation(res, true, o);
         String startCol = sharedPref.getString(PreferencesActivity.KEY_PREF_VSCROLLBAR_START_COLOR, "");
         String endCol = sharedPref.getString(PreferencesActivity.KEY_PREF_VSCROLLBAR_END_COLOR, "");
         if (!startCol.equals("") && !endCol.equals("")) {
@@ -719,7 +844,6 @@ public class GLKModel extends AndroidViewModel {
                 3, "horizontal scrollbar height", 0, 20);
         mHScrollbarHeightPx = sizeDp > 0 ? GLKUtils.dpToPx(sizeDp, dm) : 0;
         o = sharedPref.getString(PreferencesActivity.KEY_PREF_HSCROLLBAR_GRAD_ORIENT, "3");
-        HVScrollView.setScrollbarGradientOrientation(res, false, o);
         startCol = sharedPref.getString(PreferencesActivity.KEY_PREF_HSCROLLBAR_START_COLOR, "");
         endCol = sharedPref.getString(PreferencesActivity.KEY_PREF_HSCROLLBAR_END_COLOR, "");
         if (!startCol.equals("") && !endCol.equals("")) {
@@ -903,35 +1027,14 @@ public class GLKModel extends AndroidViewModel {
 
         ensureReadableDefaultContrast();
 
-        if (mKeyboardName != null) {
-            if (mKeyboardName.equals("off")) {
-                mKeyboardOff = true;
-                GLKLogger.debug("Turning off keyboard.");
-            } else {
-                try {
-                    mKeyboardMappings =
-                            GLKKeyboardMapping.loadFromFile(mKeyboardName,
-                                    new File(GLKConstants.getDir(getApplicationContext(), null), "keyboards.ini"));
-                    if (mKeyboardMappings == null) {
-                        GLKLogger.error("Could not load keyboard mapping for " + mKeyboardName +
-                                " from the keyboards.ini file. Does that mapping exist in the file? Reverting to default keyboard.");
-                    }
-                } catch (IOException e) {
-                    GLKLogger.warn("Cannot access app directory. Check you have enabled read/write permissions. If you have overridden the default paths, also check Fabularium has read/write access to your specified paths.");
-                }
-            }
+        if ("off".equals(mKeyboardName)) {
+            mKeyboardOff = true;
+            GLKLogger.debug("Turning off keyboard.");
         }
 
         GLKLogger.flush();
         mSessionRepository.bindModel(this);
-    }
-
-    @Nullable
-    public FragmentManager getFragmentManager() {
-        if (mFragMgr != null) {
-            return mFragMgr.get();
-        }
-        return null;
+        mInitialised = true;
     }
 
     private void setTerpDetails(@NonNull GLKController.TerpType terpID) {
@@ -1688,29 +1791,41 @@ public class GLKModel extends AndroidViewModel {
     }
 
     public void updateView() throws InterruptedException {
-        GLKScreen scr = (mScreen != null) ? mScreen.get() : null;
-        if (scr != null) {
-            mSessionRepository.onModelUpdated(this, false);
-            scr.postUpdate(this);
-        } else {
-            mSessionRepository.onModelUpdated(this, true);
-        }
-    }
-
-    public void attachToScreen(GLKScreen scr) {
-        mScreen = new WeakReference<>(scr);
-    }
-
-    public void attachToFragmentManager(FragmentManager fm) {
-        mFragMgr = new WeakReference<>(fm);
+        mSessionRepository.onModelUpdated(this, true);
     }
 
     public void shutdown() {
-        // Now shut down the Model
+        if (!mShutdownDone.compareAndSet(false, true)) {
+            return;
+        }
+        // Now shut down the Model, TTS engine, and controller thread idempotently
         GLKLogger.debug("Shutting down Model...");
+        shutdownTts();
         mSessionRepository.onSessionShutdown();
         mResourceMgr.clearImageCache();
         mStreamMgr.closeAllStreams(mRootWinID);
         mStreamMgr.deleteTempFiles();
+        Thread controller = mControllerThread;
+        mControllerThread = null;
+        if (controller != null) {
+            controller.interrupt();
+            try {
+                controller.join(350);
+                if (controller.isAlive()) {
+                    GLKLogger.warn("Game terp thread did not terminate within 350ms; continuing teardown.");
+                } else {
+                    GLKLogger.debug("Successfully terminated game terp thread.");
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                GLKLogger.debug("Exception raised while terminating game terp thread: " + e.getMessage());
+            }
+        }
+    }
+
+    @Override
+    protected void onCleared() {
+        shutdown();
+        super.onCleared();
     }
 }

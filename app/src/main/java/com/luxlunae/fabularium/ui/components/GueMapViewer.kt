@@ -2006,15 +2006,17 @@ fun InGameGueMapPanel(
     onStepCommand: (String) -> Unit,
     onAutoWalkRoute: (List<GueMapPathfinder.RouteStep>) -> Unit,
     onCancelAutoWalk: () -> Unit,
-    onToggleExpandOrDialog: (() -> Unit)? = null,
-    expandLabel: String = "Expand",
+    currentSplitMode: PlayerMapSplitMode = PlayerMapSplitMode.NONE,
+    supportedSplitModes: List<PlayerMapSplitMode> = emptyList(),
+    onSelectSplitMode: ((PlayerMapSplitMode) -> Unit)? = null,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showMapMenu by remember { mutableStateOf(false) }
+    var showSplitMenu by remember { mutableStateOf(false) }
 
     Column(modifier = modifier.clipToBounds().background(MaterialTheme.colorScheme.surface)) {
-        // Panel header bar: Map selector + Visited/Full + Follow + Edit + Expand + Close
+        // Panel header bar: Map selector + Visited/Full/Follow/Edit chips + pinned Split & Close
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2023,7 +2025,7 @@ fun InGameGueMapPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Box(modifier = Modifier.weight(0.95f)) {
+            Box(modifier = Modifier.weight(0.85f)) {
                 TextButton(
                     onClick = { showMapMenu = true },
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
@@ -2101,7 +2103,7 @@ fun InGameGueMapPanel(
 
             Row(
                 modifier = Modifier
-                    .weight(1.55f, fill = false)
+                    .weight(1.25f, fill = false)
                     .horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -2136,14 +2138,66 @@ fun InGameGueMapPanel(
                         label = { Text("Edit", style = MaterialTheme.typography.labelSmall) }
                     )
                 }
+            }
 
-                if (onToggleExpandOrDialog != null) {
-                    TextButton(
-                        onClick = onToggleExpandOrDialog,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            if (onSelectSplitMode != null && supportedSplitModes.size > 1) {
+                Box {
+                    val splitButtonDescription = if (supportedSplitModes.size == 2) {
+                        val otherMode = supportedSplitModes.firstOrNull { it != currentSplitMode } ?: currentSplitMode
+                        stringResource(splitModeLabelRes(otherMode))
+                    } else {
+                        stringResource(R.string.player_map_layout_options)
+                    }
+                    IconButton(
+                        onClick = {
+                            if (supportedSplitModes.size == 2) {
+                                val next = supportedSplitModes.firstOrNull { it != currentSplitMode }
+                                    ?: supportedSplitModes.first()
+                                onSelectSplitMode(next)
+                            } else {
+                                showSplitMenu = true
+                            }
+                        },
+                        modifier = Modifier.size(48.dp)
                     ) {
-                        Text(expandLabel, style = MaterialTheme.typography.labelMedium)
+                        SplitModeGlyph(
+                            mode = currentSplitMode,
+                            tint = MaterialTheme.colorScheme.primary,
+                            contentDescription = splitButtonDescription
+                        )
+                    }
+                    if (supportedSplitModes.size > 2) {
+                        DropdownMenu(
+                            expanded = showSplitMenu,
+                            onDismissRequest = { showSplitMenu = false }
+                        ) {
+                            supportedSplitModes.forEach { mode ->
+                                val isCurrent = mode == currentSplitMode
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(splitModeLabelRes(mode))) },
+                                    leadingIcon = {
+                                        SplitModeGlyph(
+                                            mode = mode,
+                                            tint = if (isCurrent) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            contentDescription = null
+                                        )
+                                    },
+                                    trailingIcon = if (isCurrent) {
+                                        { Icon(Icons.Default.Check, contentDescription = null) }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = {
+                                        showSplitMenu = false
+                                        onSelectSplitMode(mode)
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2433,5 +2487,76 @@ fun InGameGueMapPanel(
                 )
             }
         }
+    }
+}
+
+private fun splitModeLabelRes(mode: PlayerMapSplitMode): Int = when (mode) {
+    PlayerMapSplitMode.TOP_BOTTOM -> R.string.player_map_split_top_bottom
+    PlayerMapSplitMode.LEFT_RIGHT -> R.string.player_map_split_left_right
+    PlayerMapSplitMode.NONE -> R.string.player_map_modal_full
+}
+
+@Composable
+private fun SplitModeGlyph(
+    mode: PlayerMapSplitMode,
+    tint: Color,
+    contentDescription: String?,
+    modifier: Modifier = Modifier
+) {
+    val semanticsMod = if (contentDescription != null) {
+        modifier.semantics { this.contentDescription = contentDescription }
+    } else {
+        modifier
+    }
+    Canvas(modifier = semanticsMod.size(20.dp)) {
+        val strokePx = 1.6.dp.toPx()
+        val inset = strokePx / 2f
+        val innerW = size.width - strokePx
+        val innerH = size.height - strokePx
+        val radius = 3.dp.toPx()
+
+        when (mode) {
+            PlayerMapSplitMode.TOP_BOTTOM -> {
+                drawRect(
+                    color = tint.copy(alpha = 0.28f),
+                    topLeft = Offset(inset, inset),
+                    size = Size(innerW, innerH * 0.5f)
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(inset, size.height * 0.5f),
+                    end = Offset(size.width - inset, size.height * 0.5f),
+                    strokeWidth = strokePx
+                )
+            }
+            PlayerMapSplitMode.LEFT_RIGHT -> {
+                drawRect(
+                    color = tint.copy(alpha = 0.28f),
+                    topLeft = Offset(size.width * 0.5f, inset),
+                    size = Size(innerW * 0.5f, innerH)
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(size.width * 0.5f, inset),
+                    end = Offset(size.width * 0.5f, size.height - inset),
+                    strokeWidth = strokePx
+                )
+            }
+            PlayerMapSplitMode.NONE -> {
+                drawRect(
+                    color = tint.copy(alpha = 0.22f),
+                    topLeft = Offset(inset, inset),
+                    size = Size(innerW, innerH)
+                )
+            }
+        }
+
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(inset, inset),
+            size = Size(innerW, innerH),
+            cornerRadius = CornerRadius(radius, radius),
+            style = Stroke(width = strokePx)
+        )
     }
 }

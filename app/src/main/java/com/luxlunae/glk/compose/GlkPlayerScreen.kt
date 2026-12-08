@@ -57,15 +57,21 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -78,6 +84,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.luxlunae.fabularium.PreferencesActivity
 import com.luxlunae.fabularium.R
 import com.luxlunae.fabularium.play.GueMapAutoFollowEngine
 import com.luxlunae.fabularium.play.GueMapCodec
@@ -274,13 +281,23 @@ fun GlkPlayerScreen(
     onConfirmExitGame: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val uiState by sessionRepository.uiState.collectAsStateWithLifecycle()
     val settingsRepo = remember(context) { FabulariumSettingsRepository(context) }
     val settingsState by settingsRepo.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
-    DisposableEffect(settingsRepo) {
-        onDispose { settingsRepo.release() }
+    DisposableEffect(settingsRepo, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                settingsRepo.refresh()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            settingsRepo.release()
+        }
     }
 
     val commandDraftState = remember { mutableStateOf(TextFieldValue("")) }
@@ -289,13 +306,14 @@ fun GlkPlayerScreen(
     var historyCursor by remember { mutableIntStateOf(-1) }
     var draftBeforeHistory by remember { mutableStateOf("") }
 
-    var showChipCustomizer by remember { mutableStateOf(false) }
-    var showDocsDialog by remember { mutableStateOf(false) }
+    var showChipCustomizer by rememberSaveable { mutableStateOf(false) }
+    var showDocsDialog by rememberSaveable { mutableStateOf(false) }
+    var builtinKeyboardVisible by rememberSaveable { mutableStateOf(false) }
     var showExitConfirm by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
 
     // Interactive GUEmap state
-    var showMapPane by remember { mutableStateOf(false) }
+    var showMapPane by rememberSaveable { mutableStateOf(false) }
     var mapReloadSeq by remember { mutableIntStateOf(0) }
     var availableMaps by remember { mutableStateOf<List<LocalGameDoc>>(emptyList()) }
     var activeMapFile by remember { mutableStateOf<File?>(null) }
@@ -1273,14 +1291,67 @@ fun GlkPlayerScreen(
     }
 
     val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
     val resizeDividerDesc = stringResource(R.string.player_resize_split_cd)
+    val builtInGameDict by produceState(
+        initialValue = GameBuiltInDictionary(),
+        key1 = storyPath
+    ) {
+        value = if (storyPath.isNotBlank()) {
+            withContext(Dispatchers.IO) {
+                StoryDictionaryExtractor.extractFromFile(storyPath)
+            }
+        } else {
+            GameBuiltInDictionary()
+        }
+    }
+    val dynamicStoryWords by produceState(
+        initialValue = emptySet<String>(),
+        key1 = uiState.stateVersion,
+        key2 = activeMapDoc,
+        key3 = commandHistory
+    ) {
+        value = withContext(Dispatchers.Default) {
+            StoryVocabularyExtractor.extract(
+                windowsById = uiState.windowsById,
+                mapDoc = activeMapDoc,
+                commandHistory = commandHistory
+            )
+        }
+    }
+    val commandBigrams by produceState(
+        initialValue = emptyMap<String, Map<String, Int>>(),
+        key1 = commandHistory
+    ) {
+        value = withContext(Dispatchers.Default) {
+            StoryVocabularyExtractor.extractCommandBigrams(commandHistory)
+        }
+    }
+    val vocabContext = remember(builtInGameDict, dynamicStoryWords, commandBigrams) {
+        StoryVocabularyContext(
+            builtInDict = builtInGameDict,
+            liveScreenWords = dynamicStoryWords,
+            commandBigrams = commandBigrams
+        )
+    }
+    val onToggleKeyboardMode: () -> Unit = {
+        val nextUseBuiltin = !settingsState.useBuiltinKeyboard
+        settingsRepo.updateBoolean(PreferencesActivity.KEY_PREF_BUILTIN_KEYBOARD, nextUseBuiltin)
+        if (nextUseBuiltin) {
+            keyboardController?.hide()
+            builtinKeyboardVisible = true
+        } else {
+            builtinKeyboardVisible = false
+            keyboardController?.show()
+        }
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val postureSpec = ResponsivePostureSpec.classify(maxWidth, maxHeight)
         val supportedSplitModes = postureSpec.supportedPlayerSplitModes
-        var splitMode by remember(postureSpec.posture) { mutableStateOf(postureSpec.defaultPlayerSplitMode) }
+        var splitMode by rememberSaveable(postureSpec.posture) { mutableStateOf(postureSpec.defaultPlayerSplitMode) }
         var horizontalSplitFraction by remember { mutableFloatStateOf(0.56f) }
         var verticalMapFraction by remember(postureSpec.posture) {
             mutableFloatStateOf(
@@ -1288,21 +1359,12 @@ fun GlkPlayerScreen(
             )
         }
 
-        val nextSplitMode: PlayerMapSplitMode? = if (supportedSplitModes.size > 1) {
-            val idx = supportedSplitModes.indexOf(splitMode).let { if (it < 0) 0 else it }
-            supportedSplitModes[(idx + 1) % supportedSplitModes.size]
-        } else {
-            null
-        }
-        val nextSplitLabel = when (nextSplitMode) {
-            PlayerMapSplitMode.LEFT_RIGHT -> stringResource(R.string.player_map_split_left_right)
-            PlayerMapSplitMode.TOP_BOTTOM -> stringResource(R.string.player_map_split_top_bottom)
-            PlayerMapSplitMode.NONE -> stringResource(R.string.player_map_modal_full)
-            null -> null
-        }
-
         BackHandler {
             when {
+                settingsState.useBuiltinKeyboard && builtinKeyboardVisible -> {
+                    builtinKeyboardVisible = false
+                    focusManager.clearFocus()
+                }
                 showMapPane && splitMode == PlayerMapSplitMode.NONE && postureSpec.isTabletClass -> {
                     splitMode = postureSpec.defaultPlayerSplitMode
                 }
@@ -1367,6 +1429,23 @@ fun GlkPlayerScreen(
                         }
                     )
                     DropdownMenuItem(
+                        text = {
+                            Text(
+                                stringResource(
+                                    if (settingsState.useBuiltinKeyboard) {
+                                        R.string.player_use_system_keyboard
+                                    } else {
+                                        R.string.player_use_compact_keyboard
+                                    }
+                                )
+                            )
+                        },
+                        onClick = {
+                            showOverflowMenu = false
+                            onToggleKeyboardMode()
+                        }
+                    )
+                    DropdownMenuItem(
                         text = { Text(stringResource(R.string.player_exit_story)) },
                         onClick = {
                             showOverflowMenu = false
@@ -1378,6 +1457,7 @@ fun GlkPlayerScreen(
         }
 
         Scaffold(
+            contentWindowInsets = WindowInsets(0),
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
@@ -1449,17 +1529,17 @@ fun GlkPlayerScreen(
             ) {
                 val contentWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
                 val contentHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
+                val anySoftKeyboardOpen = imeVisible || (settingsState.useBuiltinKeyboard && builtinKeyboardVisible)
                 val phonePeekPausedByIme = postureSpec.posture == DevicePosture.PHONE_PORTRAIT &&
                     splitMode == PlayerMapSplitMode.TOP_BOTTOM &&
-                    imeVisible
+                    anySoftKeyboardOpen
                 val activeSplitMode = if (showMapPane && splitMode != PlayerMapSplitMode.NONE) {
                     if (phonePeekPausedByIme) PlayerMapSplitMode.NONE else splitMode
                 } else {
                     PlayerMapSplitMode.NONE
                 }
 
-                val mapPanelContent: @Composable (Modifier, String?, (() -> Unit)?) -> Unit =
-                    { panelMod, expandLbl, onToggleExpand ->
+                val mapPanelContent: @Composable (Modifier) -> Unit = { panelMod ->
                     InGameGueMapPanel(
                         availableMaps = availableMaps,
                         activeMapFile = activeMapFile,
@@ -1638,8 +1718,9 @@ fun GlkPlayerScreen(
                         onCancelAutoWalk = {
                             autoWalkQueue = emptyList()
                         },
-                        onToggleExpandOrDialog = onToggleExpand,
-                        expandLabel = expandLbl ?: "Expand",
+                        currentSplitMode = splitMode,
+                        supportedSplitModes = supportedSplitModes,
+                        onSelectSplitMode = { mode -> splitMode = mode },
                         onClose = {
                             showMapPane = false
                         },
@@ -1654,7 +1735,11 @@ fun GlkPlayerScreen(
                             color = MaterialTheme.colorScheme.secondaryContainer,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { keyboardController?.hide() }
+                                .clickable {
+                                    builtinKeyboardVisible = false
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                }
                         ) {
                             Text(
                                 text = "Map peek paused while keyboard is open — tap to restore map",
@@ -1729,6 +1814,12 @@ fun GlkPlayerScreen(
                         quickChips = settingsState.quickChips,
                         commandHistory = commandHistory,
                         showHistoryControls = settingsState.showCommandHistory,
+                        useBuiltinKeyboard = settingsState.useBuiltinKeyboard,
+                        glideTypingEnabled = settingsState.glideTypingEnabled,
+                        vocabContext = vocabContext,
+                        builtinKeyboardVisible = builtinKeyboardVisible,
+                        onBuiltinKeyboardVisibilityChange = { builtinKeyboardVisible = it },
+                        onToggleKeyboardMode = onToggleKeyboardMode,
                         onSubmitLine = submitLine,
                         onSubmitCharCode = { glkKey ->
                             onStopTts()
@@ -1797,9 +1888,7 @@ fun GlkPlayerScreen(
                             Modifier
                                 .weight(1f - horizontalSplitFraction)
                                 .fillMaxHeight()
-                                .clipToBounds(),
-                            nextSplitLabel,
-                            nextSplitMode?.let { nextMode -> { splitMode = nextMode } }
+                                .clipToBounds()
                         )
                     }
                 }
@@ -1809,9 +1898,7 @@ fun GlkPlayerScreen(
                             Modifier
                                 .weight(verticalMapFraction)
                                 .fillMaxWidth()
-                                .clipToBounds(),
-                            nextSplitLabel,
-                            nextSplitMode?.let { nextMode -> { splitMode = nextMode } }
+                                .clipToBounds()
                         )
                         Box(
                             modifier = Modifier
@@ -1860,9 +1947,7 @@ fun GlkPlayerScreen(
                         mapPanelContent(
                             Modifier
                                 .fillMaxSize()
-                                .clipToBounds(),
-                            nextSplitLabel,
-                            nextSplitMode?.let { nextMode -> { splitMode = nextMode } }
+                                .clipToBounds()
                         )
                     }
                 }

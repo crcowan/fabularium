@@ -10,7 +10,7 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Installs bundled Inform / TADS3 / ADRIFT standard libraries and default `.ini` configs
+ * Installs bundled ADRIFT standard library and default `.ini` configs
  * into app-private storage on `Dispatchers.IO`, skipping destinations that already exist
  * unless [forceOverwrite] is true.
  */
@@ -20,10 +20,6 @@ object CoreAssetsInstaller {
         val appContext = context.applicationContext
         val assets = appContext.assets
         val pairs = listOf(
-            "inform/lib" to File(FabulariumStorageManager.resolveDir(appContext, GLKConstants.SUBDIR.LIB_INFORM).absolutePath),
-            "inform/include" to File(FabulariumStorageManager.resolveDir(appContext, GLKConstants.SUBDIR.INCLUDE_INFORM).absolutePath),
-            "tads3/lib" to File(FabulariumStorageManager.resolveDir(appContext, GLKConstants.SUBDIR.LIB_TADS3).absolutePath),
-            "tads3/include" to File(FabulariumStorageManager.resolveDir(appContext, GLKConstants.SUBDIR.INCLUDE_TADS3).absolutePath),
             "adrift/StandardLibrary.amf" to File(
                 FabulariumStorageManager.resolveDir(appContext, GLKConstants.SUBDIR.LIB_ADRIFT),
                 "StandardLibrary.amf"

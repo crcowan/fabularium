@@ -21,68 +21,64 @@ package com.luxlunae.glk;
 
 import android.annotation.SuppressLint;
 import android.content.ActivityNotFoundException;
-import androidx.lifecycle.ViewModelProvider;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.res.Configuration;
-import android.graphics.Point;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.speech.tts.TextToSpeech;
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
-import androidx.fragment.app.FragmentActivity;
-import androidx.appcompat.app.AlertDialog;
 import android.view.KeyEvent;
-import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
-import android.widget.Toast;
 
-import com.luxlunae.fabularium.FabLogger;
+import androidx.activity.ComponentActivity;
+import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.lifecycle.ViewModelProvider;
+
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.luxlunae.fabularium.MainActivity;
 import com.luxlunae.fabularium.PreferencesActivity;
 import com.luxlunae.fabularium.PreferencesActivity.ParcelableSharedPrefs;
 import com.luxlunae.fabularium.R;
 import com.luxlunae.fabularium.ui.ComposeActivityHosts;
-import com.luxlunae.glk.controller.GLKController;
-import com.luxlunae.glk.controller.GLKEvent;
 import com.luxlunae.glk.model.GLKModel;
 import com.luxlunae.glk.repository.GlkInputRequest;
-import com.luxlunae.glk.view.keyboard.GLKKeyboardView;
-import com.luxlunae.glk.view.window.GLKNonPairV;
-import com.luxlunae.glk.view.window.GLKScreen;
-import com.luxlunae.glk.view.window.GLKTextBufferV;
-import com.luxlunae.glk.view.window.GLKTextWindowV;
-import com.luxlunae.glk.view.window.GLKWindowV;
 
-public class GLKActivity extends FragmentActivity
-        implements GLKScreen.GLKScreenResizeCallback, TextToSpeech.OnInitListener {
-
-    private static final int CHECK_TTS_DATA = 1;
+public class GLKActivity extends ComponentActivity {
 
     private static final boolean DEBUG_LIFECYCLE = false;
-    private static final boolean DEBUG_SOFT_KEYBOARD = false;        // if true, soft keyboard is always shown, even if hard keyboard present
-    private static final boolean DEBUG_INPUT_OPS = false;
-    @Nullable
-    private Thread mController;
     private GLKModel mModel;
-    private GLKScreen mScreen;
-    @Nullable
-    private GLKKeyboardView mKeyboardView;
-    @Nullable
-    private TextToSpeech mTts;
-    // Both of these flags must be true before we start the terp thread
-    private boolean mScreenReady = false;
-    private boolean mTTSDone = true;
-    private boolean mDebuggingMode = false;
     private int mLastViewportWidth = 0;
     private int mLastViewportHeight = 0;
+
+    private final ActivityResultLauncher<Intent> mTtsInstallLauncher =
+            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (mModel != null && !isFinishing() && !isDestroyed()) {
+                    mModel.initTtsEngine();
+                }
+            });
+
+    private final ActivityResultLauncher<Intent> mTtsCheckLauncher =
+            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (mModel == null || isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (result.getResultCode() == TextToSpeech.Engine.CHECK_VOICE_DATA_PASS) {
+                    mModel.initTtsEngine();
+                } else {
+                    try {
+                        Intent installIntent = new Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA);
+                        mTtsInstallLauncher.launch(installIntent);
+                    } catch (ActivityNotFoundException e) {
+                        GLKLogger.warn("GLKActivity: no TTS data installer available; disabling TTS for this session.");
+                        mModel.markTtsUnavailable();
+                    }
+                }
+            });
 
     private static int getBundleSizeInBytes(Bundle bundle) {
         Parcel parcel = Parcel.obtain();
@@ -160,7 +156,20 @@ public class GLKActivity extends FragmentActivity
         // When called again during same application lifecycle, it will return pre-existing instance
         mModel = new ViewModelProvider(this).get(GLKModel.class);
 
-        if (savedInstanceState == null) {
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                new MaterialAlertDialogBuilder(GLKActivity.this)
+                        .setIcon(android.R.drawable.ic_dialog_alert)
+                        .setTitle(R.string.glk_force_quit_title)
+                        .setMessage(R.string.glk_force_quit_message)
+                        .setPositiveButton(R.string.dialog_yes, (dialog, which) -> requestForceExitFromCompose())
+                        .setNegativeButton(R.string.dialog_no, null)
+                        .show();
+            }
+        });
+
+        if (savedInstanceState == null || !mModel.isInitialised()) {
             GLKLogger.debug("Creating new GLKActivity...");
             if (gamePath == null) {
                 GLKLogger.error("GLKActivity: intent does not include a game path. Cannot run game, sorry.");
@@ -183,69 +192,39 @@ public class GLKActivity extends FragmentActivity
             ParcelableSharedPrefs sharedPref = (ParcelableSharedPrefs) p;
             // 1. Initialise GLKModel (and its embedded GlkSessionRepository)
             mModel.initialise(sharedPref, gamePath, gameFormat, gameIFID);
-            mModel.attachToScreen(null);
-            mModel.attachToFragmentManager(null);
             mModel.bindActivity(this);
 
             // 2. Create the controller thread (starts once Compose reports initial viewport bounds + TTS ready)
-            mController = GLKController.create(mModel, this);
-            mModel.mControllerThread = mController;
+            mModel.ensureControllerStarted(this);
 
             // 3. Initialise TextToSpeech if enabled
             initTtsIfNeeded();
-
-            // 4. Attach Jetpack Compose Material 3 Glk player UI
-            Window win = getWindow();
-            if (win != null) {
-                win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-            }
-            ComposeActivityHosts.attachGlkContent(this, mModel, mModel.getSessionRepository());
         } else {
             GLKLogger.debug("Restoring state of GLKActivity...");
-            if (mModel != null) {
-                mModel.attachToScreen(null);
-                mModel.attachToFragmentManager(null);
-                mModel.bindActivity(this);
-                mController = mModel.mControllerThread;
-                if (mController == null) {
-                    mController = GLKController.create(mModel, this);
-                    mModel.mControllerThread = mController;
-                }
-                initTtsIfNeeded();
-                Window win = getWindow();
-                if (win != null) {
-                    win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-                }
-                ComposeActivityHosts.attachGlkContent(this, mModel, mModel.getSessionRepository());
-            }
+            mModel.bindActivity(this);
+            mModel.ensureControllerStarted(this);
         }
+
+        // 4. Attach Jetpack Compose Material 3 Glk player UI
+        Window win = getWindow();
+        if (win != null) {
+            win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
+        ComposeActivityHosts.attachGlkContent(this, mModel, mModel.getSessionRepository());
     }
 
     private void initTtsIfNeeded() {
         if (mModel != null && mModel.mEnableTextToSpeech) {
-            mTTSDone = false;
+            mModel.beginTtsCheck();
             try {
                 Intent checkIntent = new Intent(TextToSpeech.Engine.ACTION_CHECK_TTS_DATA);
-                startActivityForResult(checkIntent, CHECK_TTS_DATA);
+                mTtsCheckLauncher.launch(checkIntent);
             } catch (ActivityNotFoundException e) {
                 GLKLogger.warn("GLKActivity: no TTS check activity found; disabling TTS for this session.");
-                mTts = null;
-                mTTSDone = true;
-                startControllerIfReady();
+                mModel.markTtsUnavailable();
             }
-        } else {
-            mTTSDone = true;
-            mTts = null;
-        }
-    }
-
-    private void startControllerIfReady() {
-        if (mController != null && !mController.isAlive() && mScreenReady && mTTSDone) {
-            try {
-                mController.start();
-            } catch (IllegalThreadStateException e) {
-                GLKLogger.warn("GLKActivity: controller thread is already started.");
-            }
+        } else if (mModel != null) {
+            mModel.markTtsUnavailable();
         }
     }
 
@@ -326,11 +305,8 @@ public class GLKActivity extends FragmentActivity
         if (DEBUG_LIFECYCLE) {
             GLKLogger.debug("GLKActivity: onPause()");
         }
-        if (mTts != null) {
-            int ret = mTts.stop();
-            if (ret == TextToSpeech.ERROR) {
-                GLKLogger.warn("GLKActivity: error when asking Android to stop text to speech.");
-            }
+        if (mModel != null) {
+            mModel.silence();
         }
         GLKLogger.flush();
         super.onPause();
@@ -428,50 +404,15 @@ public class GLKActivity extends FragmentActivity
      */
     @Override
     public void onDestroy() {
-        if (mTts != null) {
-            try {
-                mTts.stop();
-                mTts.shutdown();
-            } catch (Exception ignored) {
-                // Ignore TTS engine teardown errors during destroy.
-            }
-            mTts = null;
-        }
-
         // This should only ever be called on UI thread
         if (isFinishing()) {
             GLKLogger.debug("Finishing GLKActivity...");
 
-            // Tell the model to shut down
+            // Tell the ViewModel to shut down TTS, session state, and the terp thread
             if (mModel != null) {
                 mModel.bindActivity(null);
-                mModel.mControllerThread = null;
                 mModel.shutdown();
                 mModel = null;
-            }
-
-            // Tell the View to shut down
-            if (mScreen != null) {
-                mScreen.shutdown();
-                mScreen = null;
-            }
-
-            // We assume by this stage terp and model already shutdown; do a short bounded wait only
-            // so a blocked interpreter cannot stall the UI thread into an ANR.
-            if (mController != null) {
-                mController.interrupt();
-                try {
-                    mController.join(350);
-                    if (mController.isAlive()) {
-                        GLKLogger.warn("Game terp thread did not terminate within 350ms; continuing teardown.");
-                    } else {
-                        GLKLogger.debug("Successfully terminated game terp thread.");
-                    }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    GLKLogger.debug("Exception raised while terminating game terp thread: " + e.getMessage());
-                }
-                mController = null;
             }
 
             GLKLogger.debug("Shutting down logger and finishing...");
@@ -507,163 +448,24 @@ public class GLKActivity extends FragmentActivity
         // connected / disconnected a bluetooth keyboard
     }
 
-    @Override
-    public void onScreenSizeChanged(int w, int h, int oldw, int oldh) {
+    public void onScreenSizeChanged(int w, int h) {
         if (w > 0 && h > 0 && (w != mLastViewportWidth || h != mLastViewportHeight)) {
             mLastViewportWidth = w;
             mLastViewportHeight = h;
             GLKLogger.debug("GLKActivity: screen size set to " + w + " x " + h + " pixels.");
             if (mModel != null) {
-                mModel.setScreenSize(new Point(w, h));
+                mModel.onViewportSizeChanged(w, h);
             }
-            mScreenReady = true;
-            startControllerIfReady();
         }
     }
 
     public void requestForceExitFromCompose() {
-        if (mController != null && mController.isAlive()) {
-            mModel.getSessionRepository().requestStop(mController);
+        Thread controller = (mModel != null) ? mModel.mControllerThread : null;
+        if (controller != null && controller.isAlive()) {
+            mModel.getSessionRepository().requestStop(controller);
         } else {
             finish();
         }
-    }
-
-    public boolean sendKeyCodes(@NonNull int[] keyCodes, @Nullable int[] keysSent) {
-        // Returns TRUE if this triggered an event (char, line, debug); FALSE otherwise
-        if (mScreen == null) {
-            // can't do anything as can't locate the appropriate window
-            return false;
-        }
-        GLKWindowV v = mScreen.getFocusedWindow();
-        return v instanceof GLKNonPairV &&
-                sendKeyCodes((GLKNonPairV) v, keyCodes, keysSent);
-    }
-
-    public boolean sendKeyCodes(@NonNull GLKNonPairV destView, @NonNull int[] keyCodes, @Nullable int[] keysSent) {
-        // Returns TRUE if this triggered an event (char, line, debug); FALSE otherwise
-        // You can optionally pass an argument to an array keysSent. When this function returns
-        // keysSent[0] will be the number of items of 'keyCodes' that were actually consumed.
-        if (DEBUG_INPUT_OPS) {
-            FabLogger.debug("GLKScreen: sendKeyCodes: length = " + keyCodes.length +
-                    "' => window " + destView.getStreamId());
-        }
-
-        int szKeyCodes = keyCodes.length;
-        if (szKeyCodes == 0) {
-            // nothing to do
-            return false;
-        }
-
-        // if, after processing the codes below, this event
-        // is no longer null we will send it through to the terp
-        GLKEvent ev = null;
-        GLKTextBufferV tb = (destView instanceof GLKTextBufferV) ?
-                (GLKTextBufferV) destView : null;
-        GLKTextWindowV twV = (destView instanceof GLKTextWindowV) ?
-                (GLKTextWindowV) destView : null;
-        int k = 0;
-
-        // process the code sequence
-        for (int i = 0; i < szKeyCodes && keyCodes[i] != GLKKeyboardView.NOT_A_KEY; i++) {
-            k++;
-            int ch = keyCodes[i];
-
-            // if we're currently in debug mode, trap any debug codes
-            if (mDebuggingMode) {
-                int dbg = 0;
-                switch (ch) {
-                    case 'S':
-                        dbg = GLKConstants.FAB_DEBUG_KEY_SHOW_STREAMS;
-                        break;
-                    case 'W':
-                        dbg = GLKConstants.FAB_DEBUG_KEY_SHOW_WINDOWS;
-                        break;
-                    case 'M':
-                        dbg = GLKConstants.FAB_DEBUG_KEY_MEM_INFO;
-                        break;
-                    case 'F':
-                        dbg = GLKConstants.FAB_DEBUG_KEY_SHOW_STYLES;
-                        break;
-                }
-
-                if (dbg != 0) {
-                    // this is a debug code - trap it
-                    if (DEBUG_INPUT_OPS) {
-                        FabLogger.debug("GLKActivity: trapping debug key.");
-                    }
-                    if (tb != null) {
-                        ev = new GLKEvent();
-                        ev.debugEvent(tb.getStreamId(), dbg);
-                        break;
-                    }
-                }
-            }
-
-            // trap other codes
-            if (ch == GLKConstants.FAB_KEY_DEBUG) {
-                if (mScreen != null) {
-                    mDebuggingMode = !mDebuggingMode;
-                    Toast.makeText(mScreen.getContext(),
-                            "Debugging mode is now ".concat((mDebuggingMode ? "on" : "off")), Toast.LENGTH_SHORT).show();
-                }
-            } else if (ch == GLKConstants.FAB_KEY_NEXT) {
-                if (mKeyboardView != null) {
-                    mKeyboardView.moveToNextKeyboard();
-                }
-            } else {
-                // key for the terp
-                if (DEBUG_INPUT_OPS) {
-                    FabLogger.debug("GLKActivity: translating key to GLKCode...");
-                }
-                int glkKey = GLKUtils.translateKeyToGLKCode(ch);
-                if (glkKey != 0) {
-                    if (destView.charRequested()) {
-                        // Send this key and stop
-                        if (DEBUG_INPUT_OPS) {
-                            FabLogger.debug("GLKActivity: focused view has char requested.. sending char event");
-                        }
-                        ev = new GLKEvent();
-                        ev.charEvent(destView.getStreamId(), glkKey);
-                        break;
-                    } else if (twV != null && twV.lineRequested()) {
-                        // This is a text buffer or grid window, so send this key and
-                        // continue until we run out of keys to send or we hit a terminator
-                        if (DEBUG_INPUT_OPS) {
-                            FabLogger.debug("GLKActivity: focused view has line requested.. adding key to buffer");
-                        }
-                        int len = twV.sendKey(glkKey);
-                        if (twV.isTerminator(glkKey)) {
-                            // if this character is a terminator then stop
-                            // "val2 will be 0 unless input was ended by a special terminator key,
-                            // in which case val2 will be the keycode (one of the values passed to glk_set_terminators_line_event())"
-                            if (DEBUG_INPUT_OPS) {
-                                FabLogger.debug("GLKActivity: key was terminator... sending line event");
-                            }
-                            ev = new GLKEvent();
-                            ev.lineEvent(destView.getStreamId(), len, glkKey == GLKConstants.keycode_Return ? 0 : glkKey);
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        if (keysSent != null && keysSent.length > 0) {
-            keysSent[0] = k;
-        }
-
-        if (ev != null) {
-            if (tb != null && k < szKeyCodes) {
-                // We didn't process everything and it was directed at a text buffer window
-                // Tell the text buffer window to store the rest and use for future commands
-                tb.appendBufferedInput(keyCodes, k, szKeyCodes - k);
-            }
-            GLKController.postEvent(ev);
-            return true;
-        }
-
-        return false;
     }
 
     @Override
@@ -717,150 +519,5 @@ public class GLKActivity extends FragmentActivity
             }
         }
         return false;
-    }
-
-    @Override
-    public void onBackPressed() {
-        new AlertDialog.Builder(this)
-                .setIcon(android.R.drawable.ic_dialog_alert)
-                .setTitle(R.string.glk_force_quit_title)
-                .setMessage(R.string.glk_force_quit_message)
-                .setPositiveButton(R.string.dialog_yes, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        if (mController != null) {
-                            mController.interrupt();
-                        } else {
-                            finish();
-                        }
-                    }
-
-                })
-                .setNegativeButton(R.string.dialog_no, null)
-                .show();
-    }
-
-    /**
-     * Called to signal the completion of the TextToSpeech engine initialisation.
-     *
-     * @param status - SUCCESS or ERROR
-     */
-    @Override
-    public void onInit(int status) {
-        if (mModel == null || isFinishing() || isDestroyed()) {
-            if (mTts != null) {
-                mTts.shutdown();
-                mTts = null;
-            }
-            return;
-        }
-        if (status == TextToSpeech.ERROR) {
-            GLKLogger.error("GLKActivity: Android cannot initialise the text to speech engine. TTS will be disabled for this session.");
-            mTts = null;
-        } else if (mTts != null) {
-            int r = mTts.setLanguage(mModel.mLocale);
-            if (r == TextToSpeech.LANG_NOT_SUPPORTED) {
-                GLKLogger.error("GLKActivity: Android says the language of your specified locale (" +
-                        mModel.mLocale.getLanguage() + ") is not supported for TTS. TTS will be disabled for this session.");
-                mTts = null;
-            } else if (r == TextToSpeech.LANG_MISSING_DATA) {
-                GLKLogger.error("GLKActivity: Android says your device is missing language data for your specified locale (" +
-                        mModel.mLocale.getLanguage() + "). TTS will be disabled for this session.");
-                mTts = null;
-            }
-            if (mTts != null) {
-                if (mModel.mTtsPitch != 1f) {
-                    r = mTts.setPitch(mModel.mTtsPitch);
-                    if (r == TextToSpeech.ERROR) {
-                        GLKLogger.warn("GLKActivity: Android says it can't set the TTS pitch to " + mModel.mTtsPitch + ".");
-                    }
-                }
-                if (mModel.mTtsRate != 1f) {
-                    r = mTts.setSpeechRate(mModel.mTtsRate);
-                    if (r == TextToSpeech.ERROR) {
-                        GLKLogger.warn("GLKActivity: Android says it can't set the TTS speech rate to " + mModel.mTtsRate + ".");
-                    }
-                }
-            }
-            GLKLogger.debug("GLKActivity: successfully initialised text to speech engine with locale '" + mModel.mLocale.getLanguage() + "'.");
-        }
-
-        mTTSDone = true;
-        if (mScreenReady) {
-            if (mController != null) {
-                startControllerIfReady();
-            } else {
-                GLKLogger.error("GLKActivity: onInit (TTS): Cannot start terp as the controller object is null,");
-                finish();
-            }
-        }
-    }
-
-    /**
-     * If the text to speech engine is enabled and initialised, this command
-     * causes it to stop talking.
-     */
-    public void silence() {
-        if (mTts == null) {
-            return;
-        }
-        mTts.stop();
-    }
-
-    /**
-     * If the text to speech engine is enabled and initialised, queue the
-     * supplied text to be read aloud.
-     *
-     * @param text - text to read aloud.
-     */
-    public void speakText(String text) {
-        if (mTts == null) {
-            return;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            mTts.speak(text, TextToSpeech.QUEUE_ADD, null, null);
-        } else {
-            //noinspection deprecation
-            mTts.speak(text, TextToSpeech.QUEUE_ADD, null);
-        }
-    }
-
-    /**
-     * Called when an activity you launched exits, giving you the requestCode you started
-     * it with, the resultCode it returned, and any additional data from it. The
-     * resultCode will be RESULT_CANCELED if the activity explicitly returned that,
-     * didn't return any result, or crashed during its operation.
-     * <p>
-     * You will receive this call immediately before onResume() when your activity is re-starting.
-     * <p>
-     * This method is never invoked if your activity sets noHistory to true.
-     *
-     * @param requestCode - The integer request code originally supplied to
-     *                    startActivityForResult(), allowing you to identify who this result came from.
-     * @param resultCode  - The integer result code returned by the child activity through its setResult().
-     * @param data        - An Intent, which can return result data to the caller (various data can be attached to Intent "extras").
-     */
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == CHECK_TTS_DATA) {
-            // As per recommendation on official Android developer's blog at
-            // https://android-developers.googleblog.com/2009/09/introduction-to-text-to-speech-in.html
-            if (resultCode == TextToSpeech.Engine.CHECK_VOICE_DATA_PASS) {
-                // success, create the TTS instance
-                mTts = new TextToSpeech(this, this);
-            } else {
-                // missing data, install it
-                try {
-                    Intent installIntent = new Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA);
-                    startActivity(installIntent);
-                } catch (ActivityNotFoundException e) {
-                    GLKLogger.warn("GLKActivity: no TTS data installer available; disabling TTS for this session.");
-                    mTts = null;
-                    mTTSDone = true;
-                    startControllerIfReady();
-                }
-            }
-        }
     }
 }

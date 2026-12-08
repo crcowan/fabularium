@@ -4,11 +4,11 @@ import android.content.ContentResolver
 import android.content.Context
 import android.database.Cursor
 import android.net.Uri
-import android.preference.PreferenceManager
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import com.luxlunae.fabularium.FabLogger
 import com.luxlunae.fabularium.PreferencesActivity
+import com.luxlunae.fabularium.prefs.FabulariumSettingsRepository
 import com.luxlunae.glk.GLKConstants
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -110,11 +110,10 @@ object FabulariumStorageManager {
     }
 
     @JvmStatic
-    @Suppress("DEPRECATION")
     @Throws(IOException::class, SecurityException::class)
     fun resolveDir(context: Context, subdir: GLKConstants.SUBDIR?): File {
         val appContext = context.applicationContext
-        val prefs = PreferenceManager.getDefaultSharedPreferences(appContext)
+        val prefs = FabulariumSettingsRepository.getDefaultPrefs(appContext)
 
         if (subdir == null) {
             val overridePath = prefs.getString(PreferencesActivity.KEY_PREF_APP_PATH, "") ?: ""

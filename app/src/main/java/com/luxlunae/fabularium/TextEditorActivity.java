@@ -19,9 +19,7 @@
  */
 package com.luxlunae.fabularium;
 
-import android.app.Activity;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
@@ -33,17 +31,8 @@ import androidx.annotation.Nullable;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
-import com.google.android.material.tabs.TabLayout;
-import androidx.fragment.app.Fragment;
-import androidx.fragment.app.FragmentActivity;
-import androidx.fragment.app.FragmentManager;
-import androidx.fragment.app.FragmentStatePagerAdapter;
-import androidx.viewpager.widget.PagerAdapter;
-import androidx.viewpager.widget.ViewPager;
-import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.Toolbar;
-import android.view.LayoutInflater;
 import android.view.Menu;
 import android.view.MenuInflater;
 import android.view.MenuItem;
@@ -51,15 +40,16 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Toast;
 
-import com.luxlunae.fabularium.create.ProjectDbHelper;
-import com.luxlunae.glk.GLKActivity;
-import com.luxlunae.glk.GLKConstants;
-
+import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.lang.ref.WeakReference;
+import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -67,33 +57,13 @@ import java.util.concurrent.Executors;
 public class TextEditorActivity extends AppCompatActivity {
     public final static String TEXTFILE = "com.luxlunae.fabularium.TEXTFILE";
 
-    public final static String PROJECT_TITLE = "com.luxlunae.fabularium.PROJTITLE";
-    public final static String SOURCEFILES = "com.luxlunae.fabularium.SOURCEFILES";
-    public final static String COMPILER = "com.luxlunae.fabularium.COMPILER";
-    public final static String COMPILER_ARGS = "com.luxlunae.fabularium.COMPILERARGS";
-    public final static String PROJECT_TYPE = "com.luxlunae.fabularium.PROJTYPE";
-    public final static String GAME_PATH = "com.luxlunae.fabularium.GAMEPATH";
-    public final static String GAME_FORMAT = "com.luxlunae.fabularium.GAMEFORMAT";
-
     private static final boolean DEBUG_LIFECYCLE = false;
     private static final String KEY_DRAFT_TEXT = "text_editor_draft_text";
     private static final int MAX_SAVED_STATE_CHARS = 150000;
-    private static final ExecutorService SAVE_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final ExecutorService IO_EXECUTOR = Executors.newSingleThreadExecutor();
 
     private File mTextFile;
-
-    private String mProjectTitle;
-    private File[] mFiles;
     private TextEditorView mTextEditor;
-    private boolean mIdeMode;
-    private String mCompiler;
-    private String mCompilerArgs;
-    private String mGamePath;
-    private String mGameFormat;
-    private RunProgramResultReceiver mProgResultReceiver;
-    private ViewPager mViewPager;
-    @Nullable
-    private PagerAdapter mPagerAdapter;
 
     /**
      * Called when the activity is starting. This is where most initialization should go:
@@ -122,57 +92,26 @@ public class TextEditorActivity extends AppCompatActivity {
 
         Intent intent = getIntent();
         String fName = intent.getStringExtra(TEXTFILE);
-        mIdeMode = (fName == null);
+        if (fName == null || fName.isEmpty()) {
+            Toast.makeText(this, "No file specified.", Toast.LENGTH_SHORT).show();
+            finish();
+            return;
+        }
 
-        if (mIdeMode) {
-            String rawSources = intent.getStringExtra(SOURCEFILES);
-            if (rawSources == null || rawSources.isEmpty()) {
-                Toast.makeText(this, "No source files specified.", Toast.LENGTH_SHORT).show();
-                finish();
-                return;
-            }
-            setContentView(R.layout.ide_layout);
-            applySystemBarAndImeInsets();
+        setContentView(R.layout.text_editor_layout);
+        applySystemBarAndImeInsets();
+        mTextEditor = findViewById(R.id.SingleTextEditor);
+        mTextFile = new File(fName);
+        setTitle(mTextFile.getName());
 
-            String[] filePaths = rawSources.split(ProjectDbHelper.SOURCE_FILE_DELIMITER);
-            mFiles = new File[filePaths.length];
-            for (int i = 0; i < mFiles.length; i++) {
-                mFiles[i] = new File(filePaths[i]);
-            }
-            mProjectTitle = intent.getStringExtra(PROJECT_TITLE);
-            setTitle(mProjectTitle);
-            mCompiler = intent.getStringExtra(COMPILER);
-            mCompilerArgs = intent.getStringExtra(COMPILER_ARGS);
-            mGamePath = intent.getStringExtra(GAME_PATH);
-            mGameFormat = intent.getStringExtra(GAME_FORMAT);
-            mViewPager = findViewById(R.id.IDEpager);
-            TabLayout tabLayout = findViewById(R.id.IDEtabs);
-            tabLayout.setupWithViewPager(mViewPager);
-            mPagerAdapter = new TextEditorPagerAdapter(getSupportFragmentManager(), mFiles);
-            mViewPager.setAdapter(mPagerAdapter);
+        Toolbar myToolbar = findViewById(R.id.IDEtoolbar);
+        setSupportActionBar(myToolbar);
 
-            Toolbar myToolbar = findViewById(R.id.IDEtoolbar);
-            setSupportActionBar(myToolbar);
-
-            setupServiceReceiver(this);
+        String restoredDraft = (savedInstanceState != null) ? savedInstanceState.getString(KEY_DRAFT_TEXT) : null;
+        if (restoredDraft != null) {
+            mTextEditor.setText(restoredDraft);
         } else {
-            setContentView(R.layout.text_editor_layout);
-            applySystemBarAndImeInsets();
-            mTextEditor = findViewById(R.id.SingleTextEditor);
-            mTextFile = new File(fName);
-            setTitle(mTextFile.getName());
-
-            Toolbar myToolbar = findViewById(R.id.IDEtoolbar);
-            setSupportActionBar(myToolbar);
-
-            String restoredDraft = (savedInstanceState != null) ? savedInstanceState.getString(KEY_DRAFT_TEXT) : null;
-            if (restoredDraft != null) {
-                mTextEditor.setText(restoredDraft);
-            } else {
-                AsyncProgressFragment frag = new AsyncProgressFragment();
-                getSupportFragmentManager().beginTransaction().add(frag, "frag_loadtext").commit();
-                frag.loadTextFile(getResources(), mTextEditor, mTextFile);
-            }
+            loadTextFileAsync(mTextEditor, mTextFile);
         }
     }
 
@@ -192,7 +131,7 @@ public class TextEditorActivity extends AppCompatActivity {
     @Override
     protected void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
-        if (!mIdeMode && mTextEditor != null) {
+        if (mTextEditor != null) {
             Editable editable = mTextEditor.getText();
             if (editable != null && editable.length() <= MAX_SAVED_STATE_CHARS) {
                 outState.putString(KEY_DRAFT_TEXT, editable.toString());
@@ -225,7 +164,7 @@ public class TextEditorActivity extends AppCompatActivity {
     @Override
     public boolean onCreateOptionsMenu(Menu menu) {
         MenuInflater inflater = getMenuInflater();
-        inflater.inflate(mIdeMode ? R.menu.texteditor_ide : R.menu.texteditor, menu);
+        inflater.inflate(R.menu.texteditor, menu);
         return true;
     }
 
@@ -262,11 +201,41 @@ public class TextEditorActivity extends AppCompatActivity {
         super.onPause();
     }
 
+    private void loadTextFileAsync(@NonNull TextEditorView view, @NonNull File textFile) {
+        final WeakReference<TextEditorView> viewRef = new WeakReference<>(view);
+        final Handler mainHandler = new Handler(Looper.getMainLooper());
+        IO_EXECUTOR.execute(() -> {
+            String loadedText = null;
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(new FileInputStream(textFile), StandardCharsets.UTF_8))) {
+                StringBuilder sb = new StringBuilder();
+                CharBuffer cb = CharBuffer.allocate(2048);
+                while (reader.read(cb) != -1) {
+                    cb.flip();
+                    sb.append(cb);
+                    cb.clear();
+                }
+                loadedText = sb.toString();
+            } catch (IOException e) {
+                FabLogger.error("Couldn't load file '" + textFile.getAbsolutePath() + "': " + e.getMessage());
+            } catch (OutOfMemoryError e) {
+                FabLogger.error("Couldn't load file '" + textFile.getAbsolutePath() + "' - out of memory!");
+            }
+            final String resultText = loadedText;
+            mainHandler.post(() -> {
+                TextEditorView targetView = viewRef.get();
+                if (targetView != null && !isFinishing() && !isDestroyed()) {
+                    targetView.setText(resultText != null ? resultText : "<Cannot load file>");
+                }
+            });
+        });
+    }
+
     static void saveTextFileAsync(@NonNull Context context, @NonNull File target, @NonNull String content) {
         final Context appCtx = context.getApplicationContext();
         final Handler mainHandler = new Handler(Looper.getMainLooper());
         final String fileName = target.getName();
-        SAVE_EXECUTOR.execute(() -> {
+        IO_EXECUTOR.execute(() -> {
             try (BufferedWriter writer = new BufferedWriter(
                     new OutputStreamWriter(new FileOutputStream(target), StandardCharsets.UTF_8))) {
                 writer.write(content);
@@ -294,84 +263,14 @@ public class TextEditorActivity extends AppCompatActivity {
     public boolean onOptionsItemSelected(@NonNull MenuItem item) {
         int id = item.getItemId();
         if (id == R.id.action_save_textfile) {
-            if (mIdeMode && mPagerAdapter != null && mViewPager != null) {
-                // save the current tab
-                int pos = mViewPager.getCurrentItem();
-                TextEditorFragment frag = (TextEditorFragment) mPagerAdapter.instantiateItem(mViewPager, pos);
-                frag.saveFile();
-            } else if (mTextFile != null && mTextEditor != null) {
+            if (mTextFile != null && mTextEditor != null) {
                 Editable editable = mTextEditor.getText();
                 saveTextFileAsync(this, mTextFile, (editable != null) ? editable.toString() : "");
             }
             return true;
-        } else if (id == R.id.action_compile_textfile) {
-            if (mIdeMode) {
-                // save the files
-              /*  TextEditorFragment frag;
-                for (int i = 0; i < mFiles.length; i++) {
-                    frag = (TextEditorFragment) mPagerAdapter.instantiateItem(mViewPager, i);
-                    frag.saveFile();
-                } */
-
-                // now run the compile command
-                StringBuilder cmd = new StringBuilder();
-                cmd.append(mCompiler).append(" ");
-
-                // append the include / lib paths for system directories
-                try {
-                    switch (mCompiler) {
-                        case "inform":
-                            cmd.append("+").append(GLKConstants.getDir(this, GLKConstants.SUBDIR.LIB_INFORM));
-                            cmd.append(",").append(GLKConstants.getDir(this, GLKConstants.SUBDIR.INCLUDE_INFORM));
-                            cmd.append(" ");
-                            break;
-                        case "t3make":
-                            cmd.append("-FL ").append(GLKConstants.getDir(this, GLKConstants.SUBDIR.LIB_TADS3));
-                            cmd.append(" -FI ").append(GLKConstants.getDir(this, GLKConstants.SUBDIR.INCLUDE_TADS3));
-                            cmd.append(" -I ").append(GLKConstants.getDir(this, GLKConstants.SUBDIR.LIB_TADS3)).append("/adv3/");
-                            cmd.append(" -I ").append(GLKConstants.getDir(this, GLKConstants.SUBDIR.INCLUDE_TADS3)).append("/adv3/en_us/");
-                            cmd.append(" ");
-                            break;
-                        default:
-                            // do nothing
-                            break;
-                    }
-                } catch (@NonNull IOException | SecurityException e) {
-                    FabLogger.warn("TextEditorActivity: cannot access one or more of the compiler library / include directories. Check you have granted read/write permissions. If you have overridden the default paths, also check Fabularium has read/write access to the paths you have specified.");
-                }
-                cmd.append(mCompilerArgs);
-                Intent intent = new Intent(this, RunProgramService.class);
-                intent.putExtra(RunProgramService.CMD_ARGS, cmd.toString());
-                intent.putExtra(RunProgramService.CMD_RECEIVER, mProgResultReceiver);
-                startService(intent);
-            }
-            return true;
-        } else if (id == R.id.action_run_project) {
-            if (mIdeMode) {
-                File gameFile = new File(mGamePath);
-                if (!gameFile.exists()) {
-                    Toast.makeText(this,
-                            "The game file " + mGamePath + " doesn't exist. Try compiling the source code first, then run this command again.",
-                            Toast.LENGTH_LONG).show();
-                } else {
-                    Intent intent = new Intent(this, GLKActivity.class);
-                    intent.putExtra(MainActivity.GAME_PATH, mGamePath);
-                    intent.putExtra(MainActivity.GAME_FORMAT, mGameFormat);
-                    intent.putExtra(MainActivity.GAME_IFID, "????");
-                    intent.putExtra(MainActivity.USER_PREFS, PreferencesActivity.getReadOnlyPrefs(this));
-                    startActivity(intent);
-                }
-            }
-            return true;
         } else if (id == R.id.action_show_line_numbers) {
             item.setChecked(!item.isChecked());
-
-            if (mIdeMode) {
-                // save the current tab
-                int pos = mViewPager.getCurrentItem();
-                TextEditorFragment frag = (TextEditorFragment) mPagerAdapter.instantiateItem(mViewPager, pos);
-                frag.toggleLineNumbers();
-            } else {
+            if (mTextEditor != null) {
                 mTextEditor.toggleLineNumbers();
             }
             return true;
@@ -382,124 +281,6 @@ public class TextEditorActivity extends AppCompatActivity {
             // If we got here, the user's action was not recognized.
             // Invoke the superclass to handle it.
             return super.onOptionsItemSelected(item);
-        }
-    }
-
-    private void setupServiceReceiver(@NonNull final Activity act) {
-        mProgResultReceiver = new RunProgramResultReceiver(new Handler());
-        mProgResultReceiver.setReceiver(new RunProgramResultReceiver.Receiver() {
-            @Override
-            public void onReceiveResult(int resultCode, @NonNull Bundle resultData) {
-                if (resultCode == Activity.RESULT_OK) {
-                    int resultVal = resultData.getInt(RunProgramService.CMD_RESULT);
-                    String resMsg = resultData.getString(RunProgramService.CMD_RESULT_MSG);
-
-                    // TODO: Put a TICK or CROSS icon depending on whether
-                    // command was successful or not (also consider making title
-                    // green or red)
-                    AlertDialog.Builder builder = new AlertDialog.Builder(act);
-                    builder.setTitle(resultVal != 0 ? "Error" : "Success")
-                            .setMessage(resMsg)
-                            .setPositiveButton("GOT IT", new DialogInterface.OnClickListener() {
-                                public void onClick(DialogInterface dialog, int id) {
-                                    // User closed the dialog
-                                }
-                            })
-                            .show();
-                }
-            }
-        });
-    }
-
-    public static class TextEditorFragment extends Fragment {
-        public static final String ARG_TEXTFILE = "arg_text_file";
-        @Nullable
-        private File mTextfile;
-        @Nullable
-        private TextEditorView mTextEditor;
-
-        @Override
-        public View onCreateView(@NonNull LayoutInflater inflater,
-                                 @Nullable ViewGroup container, @Nullable Bundle savedInstanceState) {
-            mTextEditor = new TextEditorView(getContext());
-            Bundle args = getArguments();
-            String filePath = (args != null) ? args.getString(ARG_TEXTFILE) : null;
-            if (filePath != null) {
-                mTextfile = new File(filePath);
-                String restoredDraft = (savedInstanceState != null)
-                        ? savedInstanceState.getString(KEY_DRAFT_TEXT)
-                        : null;
-                if (restoredDraft != null) {
-                    mTextEditor.setText(restoredDraft);
-                } else {
-                    FragmentActivity act = getActivity();
-                    if (act != null) {
-                        AsyncProgressFragment frag = new AsyncProgressFragment();
-                        act.getSupportFragmentManager().beginTransaction().add(frag, "frag_loadtext").commit();
-                        frag.loadTextFile(act.getResources(), mTextEditor, mTextfile);
-                    } else {
-                        mTextEditor.setText("<Cannot load file>");
-                    }
-                }
-            }
-            return mTextEditor;
-        }
-
-        @Override
-        public void onSaveInstanceState(@NonNull Bundle outState) {
-            super.onSaveInstanceState(outState);
-            if (mTextEditor != null) {
-                Editable editable = mTextEditor.getText();
-                if (editable != null && editable.length() <= MAX_SAVED_STATE_CHARS) {
-                    outState.putString(KEY_DRAFT_TEXT, editable.toString());
-                }
-            }
-        }
-
-        private void saveFile() {
-            Context ctx = getContext();
-            if (mTextfile == null || mTextEditor == null || ctx == null) {
-                if (ctx != null) {
-                    Toast.makeText(ctx, "Error: could not save", Toast.LENGTH_LONG).show();
-                }
-                return;
-            }
-            Editable editable = mTextEditor.getText();
-            saveTextFileAsync(ctx, mTextfile, (editable != null) ? editable.toString() : "");
-        }
-
-        private void toggleLineNumbers() {
-            mTextEditor.toggleLineNumbers();
-        }
-    }
-
-    private class TextEditorPagerAdapter extends FragmentStatePagerAdapter {
-        private final File[] mFiles;
-
-        TextEditorPagerAdapter(FragmentManager fm, File[] files) {
-            super(fm);
-            mFiles = files;
-        }
-
-        @NonNull
-        @Override
-        public Fragment getItem(int i) {
-            Fragment fragment = new TextEditorFragment();
-            Bundle args = new Bundle();
-            args.putString(TextEditorFragment.ARG_TEXTFILE, mFiles[i].getAbsolutePath());
-            fragment.setArguments(args);
-            return fragment;
-        }
-
-        @Override
-        public int getCount() {
-            return mFiles.length;
-        }
-
-        @NonNull
-        @Override
-        public CharSequence getPageTitle(int position) {
-            return mFiles[position].getName();
         }
     }
 }

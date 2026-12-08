@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Fabularium" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#B0C6FF</item>
+        <item name="android:windowBackground">#141311</item>
+        <item name="android:colorBackground">#141311</item>
+    </style>
+</resources>

@@ -506,89 +506,9 @@ target_include_directories( tads
                             PRIVATE
                             glk garglk/terps garglk/tads garglk/tads/tads2 garglk/tads/tads3 garglk/tads/tads3/unix )
 
-##################### TADS COMPILER #################################
-
-addprefix( T3COMP
-           garglk/tads/tads3
-           askf_tx3.cpp os_stdio.cpp osnetdum.cpp rcmain.cpp
-           tcgenfil.cpp tcmake.cpp tcmakecl.cpp tcprsfil.cpp
-           tcprsimg.cpp tcprsprg.cpp tct3img.cpp tct3prg.cpp
-           vmbifc.cpp vmconmor.cpp vmimgrb.cpp vmpreini.cpp vmwrtimg.cpp )
-
-addprefix( TCOMP
-           garglk/tads
-           ost3comp.cc )
-
-add_library( t3make
-             SHARED
-             ${T3COMP} ${TCOMP} )
-
-target_compile_options( t3make
-                        PRIVATE
-                        -DFAB -DVMGLOB_VARS -DTC_TARGET_T3 -DOS_PTHREAD_TLS -DRUNFAST
-                        -O2 -fno-strict-aliasing -pthread
-                        $<$<COMPILE_LANGUAGE:CXX>:-std=c++14> )
-
-target_link_libraries( t3make
-                       tadsc
-                       -llog )
-
-target_include_directories( t3make
-                            PRIVATE
-                            garglk/terps garglk/tads garglk/tads/tads2 garglk/tads/tads3 garglk/tads/tads3/unix
-                            garglk/tads/tads3/test
-                            utilities )
-
 #################################################################
 # UTILITIES
 #################################################################
-
-#################################################################
-# LOADER
-#################################################################
-add_library( utils
-             SHARED
-             utilities/ifutils.c )
-
-target_compile_options( utils
-                        PRIVATE
-                        -O3 -funroll-loops -fomit-frame-pointer )
-
-target_link_libraries( utils
-                       -llog )
-
-target_include_directories ( utils
-                             PRIVATE
-                             utilities )
-
-#################################################################
-# AGT2AGX
-# (tool provided by AGILITY to convert bundle of AGT files into
-# one AGX file)
-#################################################################
-set( BASE
-     agtread.c gamedata.c util.c agxfile.c auxfile.c filename.c )
-
-addprefix( AGT2AGX_SRC
-           garglk/terps/agility
-           ${BASE} agt2agx.c agilstub.c )
-
-add_library( agt2agx
-             SHARED
-             ${AGT2AGX_SRC} )
-
-target_compile_options( agt2agx
-                        PRIVATE
-                        -DLINUX
-                        -O2 )
-
-target_link_libraries( agt2agx
-                       -llog )
-
-target_include_directories( agt2agx
-                            PRIVATE
-                            garglk/terps/agility
-                            utilities )
 
 #################################################################
 # BABEL
@@ -620,33 +540,4 @@ target_link_libraries( babel
 target_include_directories( babel
                             PRIVATE
                             utilities/babel
-                            utilities )
-
-#################################################################
-# INFORM 6.33
-# http://www.ifarchive.org/indexes/if-archiveXinfocomXcompilersXinform6Xsource.html
-#################################################################
-addprefix( OBJECTS
-           utilities/inform/src
-           arrays.c asm.c bpatch.c chars.c directs.c errors.c
-           expressc.c expressp.c files.c inform.c lexer.c
-           linker.c memory.c objects.c states.c symbols.c
-           syntax.c tables.c text.c veneer.c verbs.c )
-
-add_library( inform
-             SHARED
-             ${OBJECTS} )
-
-target_compile_options( inform
-                        PRIVATE
-                        -DTemporary_Directory=\"/tmp\"
-                        -O2 )
-
-target_link_libraries( inform
-                       -llog )
-
-target_include_directories( inform
-                            PRIVATE
-                            utilities/inform/lib
-                            utilities/inform/src
                             utilities )

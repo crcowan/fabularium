@@ -255,6 +255,7 @@
     <string name="player_map_split_left_right">Split side by side</string>
     <string name="player_map_split_top_bottom">Split top and bottom</string>
     <string name="player_map_modal_full">Full map</string>
+    <string name="player_map_layout_options">Map layout options</string>
     <string name="player_close_map">Close map</string>
     <string name="player_resize_split_cd">Drag divider to resize story and map panels</string>
 
@@ -264,6 +265,10 @@
     <string name="dock_show_chips">Show chips</string>
     <string name="dock_hide_chips">Hide chips</string>
     <string name="dock_show_chips_cd">Toggle quick command chips</string>
+    <string name="dock_show_keyboard">Show keyboard</string>
+    <string name="dock_hide_keyboard">Hide keyboard</string>
+    <string name="player_use_system_keyboard">Use system keyboard</string>
+    <string name="player_use_compact_keyboard">Use compact keyboard</string>
     <string name="dock_history_chip">History (%1$d)</string>
     <string name="dock_previous_cmd">Previous command</string>
     <string name="dock_next_cmd">Next command</string>

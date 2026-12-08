@@ -179,7 +179,7 @@ class GameLibraryRepository(context: Context) {
             for (file in batch.importedFiles) {
                 if (file.isFile) {
                     buf.clear()
-                    IFictionDbHelper.addGameMetaData(appContext, file, dbHelper, buf, null)
+                    IFictionDbHelper.addGameMetaData(appContext, file, dbHelper, buf)
                     addedCount++
                 }
             }
@@ -213,7 +213,7 @@ class GameLibraryRepository(context: Context) {
             for (file in batch.importedFiles) {
                 if (file.isFile) {
                     buf.clear()
-                    IFictionDbHelper.addGameMetaData(appContext, file, dbHelper, buf, null)
+                    IFictionDbHelper.addGameMetaData(appContext, file, dbHelper, buf)
                 }
             }
         }
